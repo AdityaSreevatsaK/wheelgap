@@ -1,4 +1,4 @@
-name: Issue 798 full pinned agreement benchmark
+name: Issue 798 repeat benchmark and documentation checks
 
 on:
   push:
@@ -194,13 +194,18 @@ jobs:
           (root / "evidence/additional-discovered-inputs.json").write_text(json.dumps(extra, indent=2))
           print("Exact corpus:", len(selected), dict(collections.Counter(e["kind"] for e in selected)))
           PY
-      - name: Verify stale TradingAgents-CN lock at original pin
+      - name: Verify three documented stale locks before exclusion
         run: |
           root="$RUNNER_TEMP/full798"
-          code=0
-          uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py run "$root/evidence/original-manifest.json" --only hsliuping/TradingAgents-CN --kind uv.lock -o "$root/stale-check" > "$root/evidence/stale-check.log" 2>&1 || code=$?
-          echo "$code" > "$root/evidence/stale-check-exit.txt"
-          cat "$root/evidence/stale-check.log"
+          for pair in hsliuping/TradingAgents-CN:uv.lock mem0ai/mem0:poetry.lock mingrammer/diagrams:poetry.lock; do
+            repo="${pair%:*}"
+            kind="${pair##*:}"
+            safe="${repo//\//__}"
+            code=0
+            uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py run "$root/evidence/original-manifest.json" --only "$repo" --kind "$kind" -o "$root/stale-check/$safe" > "$root/evidence/stale-$safe.log" 2>&1 || code=$?
+            printf '%s\n' "$code" > "$root/evidence/stale-$safe.exit"
+            cat "$root/evidence/stale-$safe.log"
+          done
           uv run --python 3.14 --no-dev --with pip==26.3 python - <<'PY'
           import json
           import os
@@ -208,21 +213,29 @@ jobs:
           root = Path(os.environ["RUNNER_TEMP"]) / "full798"
           evidence = root / "evidence"
           manifest = json.loads((evidence / "original-manifest.json").read_text())
-          data = json.loads((root / "stale-check/results.json").read_text())
-          cells = data["cells"]
-          code = int((evidence / "stale-check-exit.txt").read_text())
-          stale = code == 2 and bool(cells) and all(c["input"] == "hsliuping/TradingAgents-CN" and c["package"] == "*" and c["verdict"] == "not compared" and "Missing workspace member" in c["why"] for c in cells)
-          excluded = []
-          if stale:
-              excluded = [e for e in manifest["inputs"] if e["id"] == "hsliuping/TradingAgents-CN" and e["kind"] == "uv.lock"]
-              assert len(excluded) == 1 and excluded[0]["commit"] == "51060a7682cf51810b4bc3a704829438d18cd8dc"
-              manifest["inputs"] = [e for e in manifest["inputs"] if e not in excluded]
-          (evidence / "excluded-inputs.json").write_text(json.dumps({"exclusions": excluded, "reason": "Confirmed Missing workspace member at original pin" if stale else "No exclusion; keep original input in full run", "precheck_exit": code, "precheck_cells": len(cells)}, indent=2))
+          expected = {
+              "hsliuping/TradingAgents-CN": ("uv.lock", "51060a7682cf51810b4bc3a704829438d18cd8dc", "Missing workspace member"),
+              "mem0ai/mem0": ("poetry.lock", "fff8a6472512d1bc1a4bccab8c645b65a1df7fe5", "pyproject.toml changed significantly since poetry.lock was last generated"),
+              "mingrammer/diagrams": ("poetry.lock", "5a9e8af2d4e48ae2bbd002a4c0ca714d5b9219e1", "pyproject.toml changed significantly since poetry.lock was last generated"),
+          }
+          exclusions = []
+          for repo, (kind, sha, reason) in expected.items():
+              safe = repo.replace("/", "__")
+              data = json.loads((root / "stale-check" / safe / "results.json").read_text())
+              code = int((evidence / f"stale-{safe}.exit").read_text())
+              cells = data["cells"]
+              stale = code == 2 and len(cells) == 24 and all(c["input"] == repo and c["package"] == "*" and c["verdict"] == "not compared" and reason in c["why"] for c in cells)
+              if stale:
+                  selected = [e for e in manifest["inputs"] if e["id"] == repo and e["kind"] == kind]
+                  assert len(selected) == 1 and selected[0]["commit"] == sha
+                  exclusions.extend(selected)
+          (evidence / "excluded-inputs.json").write_text(json.dumps(exclusions, indent=2))
+          manifest["inputs"] = [e for e in manifest["inputs"] if e not in exclusions]
           (evidence / "manifest.json").write_text(json.dumps(manifest, indent=2))
-          assert len(manifest["inputs"]) == (97 if stale else 98)
-          print("Inputs for full run:", len(manifest["inputs"]), "stale lock excluded:", stale)
+          assert len(manifest["inputs"]) == 98 - len(exclusions)
+          print("Repeat inputs:", len(manifest["inputs"]), "confirmed stale exclusions:", [e["id"] for e in exclusions])
           PY
-      - name: Run original full benchmark with uv 0.13.10
+      - name: Repeat benchmark excluding only independently verified stale locks
         run: |
           set -o pipefail
           root="$RUNNER_TEMP/full798"
@@ -261,11 +274,40 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: issue-798-full-uv-0.13.10
+          name: issue-798-repeat-uv-0.13.10
           path: |
             ${{ runner.temp }}/full798/evidence/
             ${{ runner.temp }}/full798/results/results.json
             ${{ runner.temp }}/full798/results/report.txt
-            ${{ runner.temp }}/full798/stale-check/results.json
-            ${{ runner.temp }}/full798/stale-check/report.txt
+            ${{ runner.temp }}/full798/stale-check/*/results.json
+            ${{ runner.temp }}/full798/stale-check/*/report.txt
           if-no-files-found: error
+
+  contribution-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2809576ae238b1a995b88bceaf01b733439c1069
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify documentation-only candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "2809576ae238b1a995b88bceaf01b733439c1069"
+          test "$(git diff --name-only HEAD^ HEAD)" = "CONTRIBUTING.md"
+          git diff --check HEAD^ HEAD
+      - name: Check format, lint, types and tests
+        run: |
+          uv run --python 3.14 --group dev ruff format --check .
+          uv run --python 3.14 --group dev ruff check .
+          uv run --python 3.14 --group dev mypy
+          uv run --python 3.14 --group dev pytest -q
+      - name: Build documentation
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: uv run --locked --only-group docs mkdocs build --strict --site-dir _site
