@@ -1,0 +1,271 @@
+name: Issue 798 full pinned agreement benchmark
+
+on:
+  push:
+    branches:
+      - validation/798-full-corpus-20261201
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      UV_NO_PROGRESS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e4e6aab85c00a57f80a4fc5152f966ad82dd1e39
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify tools
+        run: |
+          test "$(git rev-parse HEAD)" = "e4e6aab85c00a57f80a4fc5152f966ad82dd1e39"
+          uv --version
+          test "$(uv --version | awk '{print $2}')" = "0.13.10"
+          uv python install 3.9 3.10 3.11 3.12 3.13 3.14 3.15
+          uv run --python 3.14 --no-dev --with pip==26.3 python -m pip --version
+      - name: Fetch exact maintainer corpus pins without executing project code
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/full798/corpus/repos" "$RUNNER_TEMP/full798/evidence"
+          # From maintainer comment https://github.com/wheelgap/wheelgap/issues/798#issuecomment-7316555430
+          cat > "$RUNNER_TEMP/full798/evidence/corpus-pins.txt" <<'EOF'
+          ATH-MaaS/Pixelle-Video 848b054e4fae40dabc62ec58e960b573e83793ac uv.lock
+          AgriciDaniel/claude-seo 468ed5b0d9e3249394783710e54abb02837e326b uv.lock
+          Alishahryar1/free-claude-code 2d72580cb783854fbe50461d7b125abc7bd4b986 uv.lock
+          ArchiveBox/ArchiveBox c76067d210a619dd1baa9a3f3c6f06f2a64d5a48 uv.lock
+          BerriAI/litellm 754c2225d7db8ce71a94459df2216708995c037b uv.lock
+          CorentinJ/Real-Time-Voice-Cloning 890f3a03187195b9829db2079b75c2ba2ab0405c uv.lock
+          Fosowl/agenticSeek 8f705be8ca625e9549389f188b1e37f700d3ed34 uv.lock
+          Graphify-Labs/graphify b582ad401aaef4378935ec6620e3b165ae8e03c1 uv.lock
+          HKUDS/LightRAG eca4d7689e374fddb9f9bd20b8e2079433c9d9e1 uv.lock
+          ManimCommunity/manim 27bd7d72c9320d84803d4b4f24316e222d6af957 uv.lock
+          MemPalace/mempalace 51717e00dd6e12ed2200552afb9504bb7c480955 uv.lock
+          NVIDIA/SkillSpector 48e0f942ea1f5fdb7aa096a6f65a0adeda2ecc4e uv.lock
+          NanmiCoder/MediaCrawler 94e233e5021686eacc219592efe812d5e855a95a uv.lock
+          NousResearch/hermes-agent 52b527194b364ba073c85f0b1cd8c63bc9264cac uv.lock
+          OpenBMB/ChatDev 464a681ba7bda869db97a50c5fa707c9a0fb57a0 uv.lock
+          OpenBMB/VoxCPM 300e4260b509066151d623dc9c0aa922cf82232b uv.lock
+          PrefectHQ/fastmcp 5ac27a2c6e0c31adf3bbc0ac46704ab0279902f9 uv.lock
+          Pythagora-io/gpt-pilot 9b763fdaf0020c7d8abacc7b58b2b09e57494623 requirements
+          ScrapeGraphAI/Scrapegraph-ai 194055e203afce41ed4e70365dbc416bad756115 uv.lock
+          SimplifyJobs/Summer2027-Internships 94c1010ae15fecde5d0fb06c8b22f54ff2e7fb48 uv.lock
+          Textualize/rich 3a109ccdffe5b2d0e30684a304fbd388e99ce57b uv.lock
+          Textualize/textual 5e5b7ef58b8c5572c13a3ff9027d756623661495 poetry.lock,uv.lock
+          TheAlgorithms/Python 30507bbe41397065728167fb09aa820f9fce8dc7 uv.lock
+          Zie619/n8n-workflows 94007c1445d9258a7da116646b79473e7c7c3282 requirements
+          ahujasid/mcp-for-blender a5a8acf2c6ae44a73670e0caf34663f16456d645 uv.lock
+          apache/airflow 7da664565f6b8f4394bb85772daccd7e29f4ef36 uv.lock
+          bmad-code-org/BMAD-METHOD e435a22574fe55722841086e5566420178b98df3 uv.lock
+          bojieli/ai-agent-book dbc046eb896ac4e39aa19c7774c8bf49583b89a6 uv.lock
+          browser-use/browser-use e682e0dc02d77a307a5b2aedf17142c2cd69af5b uv.lock
+          commaai/openpilot 4bd73298e9a820c64426b973e81675c702a2e650 uv.lock
+          crewAIInc/crewAI 56c26a7fb3ece62c64de52e8b4228d15c9c81492 uv.lock
+          datalab-to/marker b578dc88412984b7531bd4a5b4886eb2d2c58da1 uv.lock
+          debpalash/VoiceStudio 42f0f93b8f741c681861866b850add73501262ae uv.lock
+          deezer/spleeter 6f2c8a2e283914faa544631430f65b793f1b1218 poetry.lock
+          docling-project/docling 5182e556308958f3ac4762bb7d03a092c2f339c9 uv.lock
+          earthtojake/text-to-cad 048f763bbbed149d2217c6119c5279ef85e5370e uv.lock
+          exo-explore/exo a60b95698ca81737d367443674dd5563cbc9559b uv.lock
+          facefusion/facefusion decc6c9d8f8e014878624452c6e8fe208726b4ec requirements
+          fastapi/fastapi 05e6df7e906c3decba377c37548019973f40bf15 uv.lock
+          fishaudio/fish-speech 0f8a12e8a651062fdee9c33a894bdccd3a8513f1 uv.lock
+          getsentry/sentry 0b427c3323bb6af855e58b43c84fe3a41db1239e uv.lock
+          getzep/graphiti 9b8a4630092084734b080f2e6f409c2c23bdcc3a uv.lock
+          google-research/timesfm 918df02c9d366b2145bc5876135fa2131d3ed2a6 requirements
+          harry0703/MoneyPrinterTurbo 92f6258714010dfea6fc28cc37a0bbb4558096a5 uv.lock
+          headroomlabs-ai/headroom e27f0d96cc3032d5f2c510ac97545553b867a697 uv.lock
+          hsliuping/TradingAgents-CN 51060a7682cf51810b4bc3a704829438d18cd8dc uv.lock
+          huggingface/lerobot b13b952556c597d1e0849cadb6b6e7496bc5a2f3 uv.lock
+          jumpserver/jumpserver d3fa79aa15f719a63b87283e5a732bcfaf5591f5 uv.lock
+          karpathy/autoresearch 228791fb499afffb54b46200aca536f79142f117 uv.lock
+          karpathy/llm-council 92e1fccb1bdcf1bab7221aa9ed90f9dc72529131 uv.lock
+          karpathy/nanochat 92d63d4e8bb4df75c3b71618f31ddde2378b2bcd uv.lock
+          khoj-ai/khoj ae229ca894c0b80ad84664afcfdde523b5e87057 uv.lock
+          langflow-ai/langflow 21381e5b2964fb4c714dc91fcd5187d4cfc2a67f uv.lock
+          locustio/locust 85d6d65da7d12f07fc1001192e52c4ede286528f uv.lock
+          mem0ai/mem0 fff8a6472512d1bc1a4bccab8c645b65a1df7fe5 poetry.lock
+          microsoft/cascadia-code 56bcca3f2c1e4cb19458954f0e2bb4635960df91 requirements
+          microsoft/graphrag 34b2b67ae4601ad0b47bcd179fbe3f2a23aa0857 uv.lock
+          mingrammer/diagrams 5a9e8af2d4e48ae2bbd002a4c0ca714d5b9219e1 poetry.lock
+          mitmproxy/mitmproxy c491986978a6280c29977482cb18698d6523a662 uv.lock
+          mlflow/mlflow 1ca7129977abce86ad69d1c108617adebbbaa1a8 uv.lock
+          mvanhorn/last30days-skill bb2f1ed2b9f6d07b90557c5eebd736b566533fec uv.lock
+          nicolargo/glances 36d273bf6edc635b2b87fd6cebe893a752e0da25 requirements,uv.lock
+          ocrmypdf/OCRmyPDF 86a5e723ea2b612e8df4a647056b0ebf3b3c97a5 uv.lock
+          onyx-dot-app/onyx 2130ee8542349f35e7197b7d79234f9042654bcf uv.lock
+          openai/openai-agents-python 6c4e4a29cd08eef454db6980d74da6afc8939d24 uv.lock
+          openai/openai-python f63f14b34754fa77fc839ac2cf95da3ef42e1f6a uv.lock
+          oraios/serena 7f7d6245bf96b60fdf4e752a779917372fd1ee6e uv.lock
+          p-e-w/heretic aecd4a845a23be3f96ddc03b37b53a9195ee2566 uv.lock
+          pallets/flask 49943b5a94413a530761350f04e896f76e8d620e uv.lock
+          paperless-ngx/paperless-ngx 4973be8499bc61dc4f791a609d0d31e9ac9ccd41 uv.lock
+          pydantic/pydantic 1aaef01805ae0bc436954a4e863cc0b64a827193 uv.lock
+          python-poetry/poetry 3cc663a738522c90dc2b50fcadc74e39ada4b73a poetry.lock
+          python-telegram-bot/python-telegram-bot 41e3633bd1b4e51693ee57059828a59a9773618a uv.lock
+          reflex-dev/reflex df7f1571ec6a2e7f814e472199ad2dd03b973c2c uv.lock
+          roboflow/supervision f9f5ee620a03fa8ef0cb8234d3e1f2bfaf1da5be uv.lock
+          run-llama/llama_index 99d7433f6f71888951379ccca9294e272442c832 uv.lock
+          sansan0/TrendRadar ad2221fae0d908f6c11f40f70680dd5f9b41cd5d uv.lock
+          satwikkansal/wtfpython 9323b863218670404405e0a0b9f54d2841a7452e poetry.lock
+          searxng/searxng c6ee3e9fd0235004a694e63720efc869bb1e3594 requirements
+          soxoj/maigret f4c0a14e7a4286d12320d3f96a0a01f64a1c6e1f poetry.lock
+          spotDL/spotify-downloader 58ced9af69dce17d33ff280bafbcc917a9dba0aa uv.lock
+          stanfordnlp/dspy 7fbc8ff1665ee87122f06633270782dbf1f69c6b uv.lock
+          streamlit/streamlit 259fbb652404888bff49b923b8228bd2bd9d4888 uv.lock
+          subframe7536/maple-font 8f187d2970987c6a2bd73a850cd014f755a13a18 requirements
+          tirth8205/code-review-graph bbdda4b9e4b4818a9f04d7ef96ac0e50da13f208 uv.lock
+          topoteretes/cognee 1961133d0c68b450fe8e71941a756371e94f7c04 uv.lock
+          trailofbits/algo 4a1be750cb3f8e509663c1a389f9c55bb0e6a05c uv.lock
+          unclecode/crawl4ai 67a717723f6413eeb5a5b14569aef8308f888adc uv.lock
+          usestrix/strix a1ccf777d80e812edf23fc8b82bdc17def6143ac uv.lock
+          vectorize-io/hindsight 62a03bfc96f175e9ac155acc72f292bed9ac4449 uv.lock
+          vinta/awesome-python 4c3cb15dc695e95ae64add86b9994add8277f323 uv.lock
+          virattt/ai-hedge-fund 5c553b5222044f6a5527bd377b4104c50ee0ad28 poetry.lock
+          volcengine/OpenViking 000f0765d7ec183886fbabbc22e69bc289cc429d uv.lock
+          wilsonfreitas/awesome-quant c285428fce3da53b9a3b0c5ef3594310046a2b52 uv.lock
+          yt-dlp/yt-dlp 28b379d666051e795cbb663adac85179d5ce81f7 uv.lock
+          zylon-ai/private-gpt 2373cc7b912019c9b8fdb8907b2c256799b2adcb uv.lock
+          EOF
+          while read -r repo sha kinds; do
+            safe="${repo//\//__}"
+            d="$RUNNER_TEMP/full798/fetched/$safe"
+            echo "Fetching $repo $sha ($kinds)"
+            uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py repo "$repo" --ref "$sha" --fetch-only "$d"
+            mv "$d/repos/$safe" "$RUNNER_TEMP/full798/corpus/repos/"
+          done < "$RUNNER_TEMP/full798/evidence/corpus-pins.txt"
+      - name: Reconstruct original manifest and verify all 98 inputs
+        run: |
+          uv run --python 3.14 --no-dev --with pip==26.3 python - <<'PY'
+          import collections
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "full798"
+          pins = [line.split() for line in (root / "evidence/corpus-pins.txt").read_text().splitlines()]
+          assert len(pins) == 96 and len({r for r, _, _ in pins}) == 96
+          records = []
+          for repo, sha, kinds in pins:
+              fetched = root / "fetched" / repo.replace("/", "__") / "corpus.json"
+              meta = json.loads(fetched.read_text())
+              assert meta == [{"full_name": repo, "sha": sha}], (repo, meta)
+              records.extend(meta)
+          (root / "corpus/corpus.json").write_text(json.dumps(records, indent=2))
+          PY
+          uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py manifest "$RUNNER_TEMP/full798/corpus" -o "$RUNNER_TEMP/full798/evidence/discovered-manifest.json"
+          uv run --python 3.14 --no-dev --with pip==26.3 python - <<'PY'
+          import collections
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "full798"
+          pins = [line.split() for line in (root / "evidence/corpus-pins.txt").read_text().splitlines()]
+          expected = {(repo, kind): sha for repo, sha, kinds in pins for kind in kinds.split(",")}
+          manifest = json.loads((root / "evidence/discovered-manifest.json").read_text())
+          entries = {(e["id"], e["kind"]): e for e in manifest["inputs"]}
+          assert len(expected) == 98
+          missing = sorted(expected.keys() - entries.keys())
+          extra = sorted(entries.keys() - expected.keys())
+          print("Missing:", missing, "Additional discovered inputs not in original scope:", extra)
+          assert not missing, missing
+          selected = [entries[key] for key in expected]
+          hashes = []
+          for e in selected:
+              assert e["commit"] == expected[(e["id"], e["kind"])]
+              for filename in e["files"]:
+                  p = Path(e["dir"]) / filename
+                  hashes.append({"repo": e["id"], "sha": e["commit"], "kind": e["kind"], "file": filename, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()})
+          manifest["inputs"] = selected
+          (root / "evidence/original-manifest.json").write_text(json.dumps(manifest, indent=2))
+          (root / "evidence/input-sha256.json").write_text(json.dumps(hashes, indent=2))
+          (root / "evidence/additional-discovered-inputs.json").write_text(json.dumps(extra, indent=2))
+          print("Exact corpus:", len(selected), dict(collections.Counter(e["kind"] for e in selected)))
+          PY
+      - name: Verify stale TradingAgents-CN lock at original pin
+        run: |
+          root="$RUNNER_TEMP/full798"
+          code=0
+          uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py run "$root/evidence/original-manifest.json" --only hsliuping/TradingAgents-CN --kind uv.lock -o "$root/stale-check" > "$root/evidence/stale-check.log" 2>&1 || code=$?
+          echo "$code" > "$root/evidence/stale-check-exit.txt"
+          cat "$root/evidence/stale-check.log"
+          uv run --python 3.14 --no-dev --with pip==26.3 python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "full798"
+          evidence = root / "evidence"
+          manifest = json.loads((evidence / "original-manifest.json").read_text())
+          data = json.loads((root / "stale-check/results.json").read_text())
+          cells = data["cells"]
+          code = int((evidence / "stale-check-exit.txt").read_text())
+          stale = code == 2 and bool(cells) and all(c["input"] == "hsliuping/TradingAgents-CN" and c["package"] == "*" and c["verdict"] == "not compared" and "Missing workspace member" in c["why"] for c in cells)
+          excluded = []
+          if stale:
+              excluded = [e for e in manifest["inputs"] if e["id"] == "hsliuping/TradingAgents-CN" and e["kind"] == "uv.lock"]
+              assert len(excluded) == 1 and excluded[0]["commit"] == "51060a7682cf51810b4bc3a704829438d18cd8dc"
+              manifest["inputs"] = [e for e in manifest["inputs"] if e not in excluded]
+          (evidence / "excluded-inputs.json").write_text(json.dumps({"exclusions": excluded, "reason": "Confirmed Missing workspace member at original pin" if stale else "No exclusion; keep original input in full run", "precheck_exit": code, "precheck_cells": len(cells)}, indent=2))
+          (evidence / "manifest.json").write_text(json.dumps(manifest, indent=2))
+          assert len(manifest["inputs"]) == (97 if stale else 98)
+          print("Inputs for full run:", len(manifest["inputs"]), "stale lock excluded:", stale)
+          PY
+      - name: Run original full benchmark with uv 0.13.10
+        run: |
+          set -o pipefail
+          root="$RUNNER_TEMP/full798"
+          uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py run "$root/evidence/manifest.json" -o "$root/results" 2>&1 | tee "$root/evidence/full-benchmark.log"
+      - name: Summarise evidence for the six requested projects
+        if: always()
+        run: |
+          uv run --python 3.14 --no-dev --with pip==26.3 python - <<'PY'
+          import collections
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "full798"
+          data = json.loads((root / "results/results.json").read_text())
+          requested = {"Alishahryar1/free-claude-code", "NousResearch/hermes-agent", "apache/airflow", "hsliuping/TradingAgents-CN", "mlflow/mlflow", "stanfordnlp/dspy"}
+          counts = collections.defaultdict(collections.Counter)
+          reasons = collections.Counter()
+          disagreements = []
+          for cell in data["cells"]:
+              if cell["input"] in requested:
+                  level = "target" if cell["package"] == "*" else "package"
+                  counts[(cell["input"], cell["mode"], level)][cell["verdict"]] += 1
+                  if cell["verdict"] != "agree":
+                      reasons[(cell["input"], cell["verdict"], cell["why"])] += 1
+              if cell["verdict"] == "disagree":
+                  disagreements.append(cell)
+          summary = {"tools": data["tools"], "totals": data["totals"], "target_level": data["target_level"],
+                     "requested_projects": [{"repo": k[0], "mode": k[1], "level": k[2], **v} for k, v in sorted(counts.items())],
+                     "requested_project_reasons": [{"repo": k[0], "verdict": k[1], "reason": k[2], "count": v} for k, v in reasons.most_common()],
+                     "disagreement_count": len(disagreements)}
+          (root / "evidence/full-summary.json").write_text(json.dumps(summary, indent=2))
+          (root / "evidence/disagreements.json").write_text(json.dumps(disagreements, indent=2))
+          print(json.dumps(summary, indent=2))
+          PY
+      - name: Upload full reports and provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue-798-full-uv-0.13.10
+          path: |
+            ${{ runner.temp }}/full798/evidence/
+            ${{ runner.temp }}/full798/results/results.json
+            ${{ runner.temp }}/full798/results/report.txt
+            ${{ runner.temp }}/full798/stale-check/results.json
+            ${{ runner.temp }}/full798/stale-check/report.txt
+          if-no-files-found: error
