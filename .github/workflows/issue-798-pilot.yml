@@ -1,4 +1,4 @@
-name: Issue 798 pinned six-project benchmark pilot
+name: Issue 798 benchmark pilot excluding documented stale lock
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
           test "$(uv --version | awk '{print $2}')" = "${{ matrix.uv }}"
           uv python install 3.9 3.10 3.11 3.12 3.13 3.14 3.15
           uv run --python 3.14 --no-dev --with pip==26.3 python -m pip --version
-      - name: Fetch the six current pinned project snapshots
+      - name: Fetch the six pinned project snapshots
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -55,7 +55,7 @@ jobs:
             safe="${repo//\//__}"
             uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py repo "$repo" --ref "$sha" --fetch-only "$RUNNER_TEMP/pilot/fetched/$safe"
           done < "$RUNNER_TEMP/pilot/evidence/pins.tsv"
-      - name: Assemble and hash only uv lockfile inputs
+      - name: Assemble comparable inputs and document stale-lock exclusion
         run: |
           uv run --python 3.14 --no-dev --with pip==26.3 python - <<'PY'
           import hashlib
@@ -68,6 +68,7 @@ jobs:
           records = []
           hashes = []
           missing = []
+          excluded = []
           for line in (root / "evidence/pins.tsv").read_text().splitlines():
               repo, sha = line.split()
               safe = repo.replace("/", "__")
@@ -78,6 +79,15 @@ jobs:
               if not (src / "uv.lock").is_file():
                   missing.append(repo)
                   continue
+              # The first run reproduced the exact stale workspace refusal in issue 798.
+              # Retain the excluded input's hashes and provenance, but do not benchmark it again.
+              if repo == "hsliuping/TradingAgents-CN" and sha == "f6c59d5ae4636818e88ad6a6ea6ed7c11c90afe2":
+                  excluded.append({"repo": repo, "sha": sha, "reason": "uv --frozen: Missing workspace member tradingagents-cn-pro", "evidence": "https://github.com/AdityaSreevatsaK/wheelgap/actions/runs/46496592813"})
+                  for name in ("uv.lock", "pyproject.toml", "uv.toml"):
+                      f = src / name
+                      if f.is_file():
+                          hashes.append({"repo": repo, "sha": sha, "file": name, "sha256": hashlib.sha256(f.read_bytes()).hexdigest()})
+                  continue
               dest = root / "corpus/repos" / safe
               dest.mkdir()
               records.append(meta[0])
@@ -87,13 +97,15 @@ jobs:
                       shutil.copyfile(f, dest / name)
                       hashes.append({"repo": repo, "sha": sha, "file": name, "sha256": hashlib.sha256(f.read_bytes()).hexdigest()})
               project = dest / "pyproject.toml"
-              required = tomllib.loads(project.read_text()) .get("tool", {}).get("uv", {}).get("required-version") if project.exists() else None
+              required = tomllib.loads(project.read_text()).get("tool", {}).get("uv", {}).get("required-version") if project.exists() else None
               print(json.dumps({"repo": repo, "commit": sha, "required_uv": required}))
           (root / "corpus/corpus.json").write_text(json.dumps(records, indent=2))
           (root / "evidence/input-sha256.json").write_text(json.dumps(hashes, indent=2))
           (root / "evidence/missing-inputs.json").write_text(json.dumps(missing, indent=2))
-          assert records, "No uv.lock inputs found"
-          print("Missing uv.lock inputs:", missing)
+          (root / "evidence/excluded-inputs.json").write_text(json.dumps(excluded, indent=2))
+          print(json.dumps({"input_hashes": hashes, "excluded": excluded, "missing": missing}, indent=2))
+          assert not missing, "Unexpected missing uv.lock input"
+          assert len(records) == 5 and len(excluded) == 1, "Unexpected pilot scope"
           PY
           uv run --python 3.14 --no-dev --with pip==26.3 python scripts/check_projects.py manifest "$RUNNER_TEMP/pilot/corpus" -o "$RUNNER_TEMP/pilot/evidence/manifest.json"
       - name: Run the upstream benchmark on the pinned pilot corpus
