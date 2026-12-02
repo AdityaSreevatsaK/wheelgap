@@ -322,8 +322,8 @@ commands, such as Claude Code, use `/mcp__wheelgap__check-project`,
 | Prompt | Arguments | What it asks the agent to do |
 | --- | --- | --- |
 | `check-project` | None | Discover and confirm project targets with `suggest_targets`, then call `check_lockfile` with `fix: true`. |
-| `fix-install-failure` | `log` (required, up to 1 MB) | Call `explain_install_failure` with the failed install's output and its Python and platform. |
-| `python-upgrade` | `python` (optional, defaults to `next`) | Confirm current Python and platforms, then compare the current and requested Python with `check_lockfile` and report `blocking_newer_python`. |
+| `fix-install-failure` | `log` (required, up to 200 KB: paste the end of the log) | Call `explain_install_failure` with the failed install's output, marked off as data, and its Python and platform. |
+| `python-upgrade` | `python` (optional, defaults to `next`) | Confirm the newest Python the project runs on now and its platforms, then compare it with the requested Python in one `check_lockfile` call and report `blocking_newer_python` (or, for two builds of one version such as 3.14 and 3.14t, each package's gaps on the two). |
 
 Prompts are user-selected messages, not automatic tool calls. Retrieving one
 does not read project files or make index requests. Both protocol styles support
