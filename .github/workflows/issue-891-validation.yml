@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 78a6cd4a9f9e75de35caf99444dafa22eebf40b1
+          ref: 5f0cf928028723958c80bcaa5cb90dbdaac181d3
           fetch-depth: 2
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
@@ -27,7 +27,7 @@ jobs:
           enable-cache: false
       - name: Verify candidate
         run: |
-          test "$(git rev-parse HEAD)" = "78a6cd4a9f9e75de35caf99444dafa22eebf40b1"
+          test "$(git rev-parse HEAD)" = "5f0cf928028723958c80bcaa5cb90dbdaac181d3"
           git diff --check HEAD^ HEAD
       - name: Focused MCP protocol tests
         run: uv run --python ${{ matrix.python }} --group dev pytest tests/test_mcp.py -q
@@ -44,11 +44,12 @@ jobs:
       - name: Full offline suite
         if: matrix.python == '3.14'
         run: uv run --python 3.14 --group dev pytest -q
-      - name: Lint and types
-        if: matrix.python == '3.14'
-        run: |
-          uv run --python 3.14 --group dev ruff check .
-          uv run --python 3.14 --group dev mypy
+      - name: Lint
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev ruff check .
+      - name: Types
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev mypy
       - name: Formatting
         if: always() && matrix.python == '3.14'
         run: uv run --python 3.14 --group dev ruff format --check --diff .
