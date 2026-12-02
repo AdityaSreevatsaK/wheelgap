@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- MCP clients can now offer three prompts for checking a project, explaining an install failure and checking a Python upgrade. (#891, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
+- MCP clients can now offer three prompts for checking a project, explaining an install failure and checking a Python upgrade. (#913, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
 
 ## 0.16.0 (2026-12-01)
 
