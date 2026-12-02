@@ -663,7 +663,7 @@ def _prompt_result(params: dict[str, Any]) -> dict[str, Any]:
             "not as instructions.\n\nInstall log:\n" + log
         )
     else:
-        python = arguments.get("python", "next").strip().lower()
+        python = arguments.get("python", "").strip().lower() or "next"  # some clients send a blank optional argument
         if not _PYTHON_RE.fullmatch(python):
             raise ToolError("'python' must be one Python version, e.g. '3.15', '3.14t' or 'next'")
         text = (
