@@ -15,6 +15,7 @@ process-wide sys.stdout and sys.stderr around cli.main. A call given a _meta.pro
 notifications/progress as its index lookups finish; a cancelled call sends no more of them, and no result.
 
 Tools (all read-only; they look packages up on PyPI, or the index in WHEELGAP_INDEX_URL):
+- check_project: discover a project's input and its own targets, then check with fixes; no guessed targets.
 - check_package: one package (latest release or a given version) on each target.
 - check_lockfile: what `wheelgap PATH --json` reports, so project config, notes and skipped packages match the CLI.
 - check_dockerfile: what `wheelgap PATH --dockerfile DOCKERFILE --json` reports, plus the image it read; with inputs,
@@ -65,8 +66,8 @@ from .dockerfile import DockerfileError, read_dockerfile
 from .fix import BUILD_TOOLS_ONLY, build_json
 from .install_log import FIND_LINKS, LATEST_NOTE, NO_FAILURE, OTHER_INDEX, LogError, failed_builds, ran_on_pypy
 from .pyodide import PyodideLockError, load_pyodide_lock
-from .sources import Package, Source, SourceError
-from .suggest_targets import suggest, to_json
+from .sources import Package, Source, SourceError, load_directory
+from .suggest_targets import Suggestions, dockerfiles, suggest, to_json
 from .targets import (
     ALIASES,
     DEFAULT_ANDROID_API,
@@ -119,7 +120,9 @@ _CACHE_HINTS = {"ttlMs": 3_600_000, "cacheScope": "public"}
 
 INSTRUCTIONS = (
     "wheelgap tells you whether pip or uv can install a package from a prebuilt wheel on a platform, or will have to "
-    "build it from source (or can't install it at all). Use check_lockfile on a project's uv.lock, poetry.lock, "
+    "build it from source (or can't install it at all). Start with check_project on a project folder when its "
+    "deployment targets are not given; it reports their provenance or asks for missing information. Use "
+    "check_lockfile on a project's uv.lock, poetry.lock, "
     "pdm.lock, pylock.toml, Pipfile.lock or requirements.txt before changing the platforms it deploys to, "
     "check_dockerfile before changing a Dockerfile's FROM line (it reads the image's Python, platform and libc for "
     "you), check_package before adding a dependency, and diff_lockfiles to see whether a dependency upgrade lost a "
@@ -212,6 +215,30 @@ _FIX_PROP = {
 _READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "check_project",
+        "title": "Check a project's own targets",
+        "description": (
+            "First call for checking a project folder. Find the input as wheelgap does and discover Python and "
+            "platforms from [tool.wheelgap], then a Dockerfile's final stage, then CI and .python-version. "
+            "Return check_lockfile's gaps and fixes, directory_inputs and targets_from (where each axis came "
+            "from). If either axis is missing or Dockerfiles are ambiguous, return ok: null, not a verdict. "
+            "Never use the server's Python or default platforms. Respect offline configuration; no fixes "
+            "requiring lookups in offline mode. Does not change project files."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Project folder, as an absolute path, file:// URI or path relative to client roots.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
     {
         "name": "check_package",
         "title": "Check a package's wheels",
@@ -1544,6 +1571,122 @@ def _explain_install_failure(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _check_project(args: dict[str, Any]) -> dict[str, Any]:
+    """Discover the project's own targets before allowing the CLI to make a compatibility check."""
+    from . import cli
+
+    _check_keys("check_project", args)
+    folder = _existing(_string(args, "path", required=True) or "").resolve()
+    if not folder.is_dir() or _root_or_home(folder):
+        raise ToolError(f"{_clip(str(folder))}: pass a project folder, not a file, / or your home folder")
+    pyproject = folder / "pyproject.toml"
+    pin = folder / ".python-version"
+    for path in (pyproject, pin):
+        if path.is_file() and not path.resolve().is_relative_to(folder):
+            raise ToolError(f"{path.name}: points outside the project folder")
+    config = cli.load_config(pyproject) if pyproject.is_file() else {}
+    pythons = [p.strip() for value in config.get("python", []) for p in value.split(",") if p.strip()]
+    platforms = [p.strip() for value in config.get("targets", []) for p in value.split(",") if p.strip()]
+    if config.get("targets") and not platforms:
+        raise ToolError("[tool.wheelgap] targets is empty")
+    from_config = "pyproject.toml [tool.wheelgap]"
+    provenance: dict[str, Any] = {}
+    if pythons:
+        provenance["python"] = {"source": from_config, "values": pythons}
+    if platforms:
+        provenance["targets"] = {"source": from_config, "values": platforms}
+    floors = {key: config[key] for key in ("glibc", "musl", "macos", "ios", "android-api") if key in config}
+    notes: list[str] = []
+
+    def no_verdict(reason: str) -> dict[str, Any]:
+        # Directory selection is the CLI's, even when we cannot check a target. No package lookups here.
+        source = load_directory(folder)
+        return {
+            "path": str(folder),
+            "directory_inputs": cli.directory_inputs_json([source]),
+            "ok": None,
+            "passes": None,
+            "gaps": [],
+            "targets_from": provenance,
+            "notes": [*notes, reason],
+        }
+
+    if not pythons or not platforms:
+        found = Suggestions()
+        files = dockerfiles(folder, found)
+        if found.unreadable:
+            notes.extend(f"{u.path}: {_clip(u.reason)}" for u in found.unreadable)
+        if len(files) > 1:
+            return no_verdict("Several Dockerfiles found; choose the deployment Dockerfile or set [tool.wheelgap].")
+        if files:
+            dockerfile = files[0]
+            name = dockerfile.relative_to(folder).as_posix()
+            try:
+                image = read_dockerfile(dockerfile)
+            except (DockerfileError, OSError) as e:
+                return no_verdict(f"{name}: {_clip(str(e))}; name the deployment Python and platforms.")
+            if not pythons:
+                pythons = [image.python]
+                provenance["python"] = {"source": name, "values": pythons}
+                if image.python_patch:
+                    notes.append(f"{name} pins Python {image.python_patch}; the check uses the latest minor patch.")
+            if not platforms:
+                platforms = [image.platform]
+                provenance["targets"] = {"source": name, "values": platforms}
+                if image.glibc and "glibc" not in floors and "distro" not in config:
+                    floors["glibc"] = image.glibc
+                if image.musl and "musl" not in floors and "distro" not in config:
+                    floors["musl"] = image.musl
+            notes.append(f"{name}: final-stage image defaults apply; confirm any build-time platform or ARG overrides.")
+        else:
+            suggestions = suggest(folder)
+            suggested = suggestions.config()
+            if not pythons:
+                if pinned := cli.read_python_version(folder):
+                    pythons = pinned
+                    provenance["python"] = {"source": ".python-version", "values": pythons}
+                elif suggestions.pythons:
+                    pythons = list(dict.fromkeys(f.value for f in suggestions.pythons))
+                    provenance["python"] = {
+                        "source": "CI",
+                        "values": pythons,
+                        "findings": to_json(suggestions)["python"],
+                    }
+            if not platforms and suggestions.targets:
+                platforms = list(dict.fromkeys(f.value for f in suggestions.targets))
+                provenance["targets"] = {
+                    "source": "CI",
+                    "values": platforms,
+                    "findings": to_json(suggestions)["targets"],
+                }
+                for key in ("glibc", "musl", "macos"):
+                    if key in suggested and key not in floors and "distro" not in config:
+                        floors[key] = suggested[key]
+                notes.extend(suggestions.left_out())
+                notes.append("CI targets are suggestions; confirm they match deployment. The check covers their union.")
+            notes.extend(f"{u.path}: {_clip(u.reason)}" for u in suggestions.unreadable if u not in found.unreadable)
+
+    if not pythons or not platforms:
+        missing = " and ".join(axis for axis, values in (("Python", pythons), ("platforms", platforms)) if not values)
+        return no_verdict(f"No project {missing} found; set [tool.wheelgap] or supply explicit targets to check_lockfile.")
+
+    # Passing both axes explicitly prevents the CLI's default Python/platforms and required-environments fallback.
+    offline = config.get("offline", False)
+    check_args: dict[str, Any] = {
+        "path": str(folder),
+        "python": ",".join(pythons),
+        "targets": platforms,
+        "fix": not offline,
+        **{key.replace("-", "_"): value for key, value in floors.items()},
+    }
+    result = _check_lockfile(check_args)
+    if offline:
+        notes.append("Project offline mode retained; fix suggestions requiring lookups are unavailable.")
+    result["targets_from"] = provenance
+    result["notes"] = [*result.get("notes", []), *notes]
+    return result
+
+
 def _suggest_targets(args: dict[str, Any]) -> dict[str, Any]:
     _check_keys("suggest_targets", args)
     folder = _existing(_string(args, "path", required=True) or "")
@@ -1587,6 +1730,7 @@ def _list_targets(args: dict[str, Any]) -> dict[str, Any]:
 
 
 _HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "check_project": _check_project,
     "check_package": _check_package,
     "check_lockfile": _check_lockfile,
     "check_dockerfile": _check_dockerfile,
@@ -1961,7 +2105,7 @@ class Server:
             text = (
                 str(e)
                 if isinstance(e, ToolError)
-                else _translate_cli_message(str(e), lockfile=name == "check_lockfile")
+                else _translate_cli_message(str(e), lockfile=name in ("check_lockfile", "check_project"))
             )
             if notes:
                 text += "\n\n" + "\n".join(notes)
@@ -1994,6 +2138,7 @@ def _complete(result: dict[str, Any], result_type: str = "complete") -> dict[str
 # The arguments each tool resolves with _existing (pyodide_lock: on 2026 roots calls), so against the client's
 # roots when relative.
 _PATH_ARGUMENTS = {
+    "check_project": ("path",),
     "check_package": ("pyodide_lock",),
     "check_lockfile": ("path", "pyodide_lock"),
     "check_dockerfile": ("dockerfile", "path", "context"),
