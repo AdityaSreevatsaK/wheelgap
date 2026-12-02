@@ -98,6 +98,7 @@ def test_tools_list_has_valid_schemas():
     (_, reply) = run(init(), {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tools = {t["name"]: t for t in reply["result"]["tools"]}
     assert set(tools) == {
+        "check_project",
         "check_package",
         "check_lockfile",
         "check_dockerfile",
@@ -112,6 +113,112 @@ def test_tools_list_has_valid_schemas():
         assert tool["inputSchema"]["type"] == "object"
         assert tool["annotations"]["readOnlyHint"] is True
         assert set(tool["inputSchema"].get("required", [])) <= set(tool["inputSchema"]["properties"])
+
+
+def project_lockfile(tmp_path, fixtures):
+    (tmp_path / "uv.lock").write_bytes((fixtures / "uvproj" / "uv.lock").read_bytes())
+    return tmp_path
+
+
+def test_check_project_config_wins(fake_pypi, tmp_path, fixtures):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython = "3.13"\ntargets = ["linux-x86_64"]\n', encoding="utf-8"
+    )
+    (folder / "Dockerfile").write_text("FROM python:3.12-alpine\n", encoding="utf-8")
+    (_, reply, direct) = run(
+        init(),
+        call("check_project", path=str(folder)),
+        call("check_lockfile", 2, path=str(folder), python="3.13", targets=["linux-x86_64"], fix=True),
+    )
+    data = reply["result"]["structuredContent"]
+    expected = direct["result"]["structuredContent"]
+    assert data["targets"] == ["3.13 linux-x86_64"]
+    assert data["targets_from"] == {
+        "python": {"source": "pyproject.toml [tool.wheelgap]", "values": ["3.13"]},
+        "targets": {"source": "pyproject.toml [tool.wheelgap]", "values": ["linux-x86_64"]},
+    }
+    assert data["directory_inputs"] == expected["directory_inputs"]
+    assert data["gaps"] == expected["gaps"]
+    assert data["ok"] == expected["ok"]
+
+
+def test_check_project_dockerfile_final_stage(fake_pypi, tmp_path, fixtures):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "Dockerfile").write_text(
+        "FROM python:3.12 AS build\nFROM --platform=linux/arm64 python:3.13-alpine\n", encoding="utf-8"
+    )
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["targets"] == ["3.13 musl-aarch64"]
+    assert data["targets_from"] == {
+        "python": {"source": "Dockerfile", "values": ["3.13"]},
+        "targets": {"source": "Dockerfile", "values": ["musl-aarch64"]},
+    }
+    assert data["directory_inputs"][0]["file"] == "uv.lock"
+
+
+@pytest.mark.parametrize("config", ["", 'python = "3.13"\n', 'targets = ["linux-x86_64"]\n'])
+def test_check_project_missing_axes_is_not_a_verdict(fake_pypi, gap_wheels, tmp_path, fixtures, config):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "pyproject.toml").write_text("[tool.wheelgap]\n" + config, encoding="utf-8")
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is None and data["passes"] is None
+    assert data["gaps"] == []
+    assert data["directory_inputs"][0]["file"] == "uv.lock"
+    assert fake_pypi == []
+    assert gap_wheels.calls == 0
+
+
+def test_check_project_ambiguous_dockerfiles_does_not_guess(fake_pypi, gap_wheels, tmp_path, fixtures):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "Dockerfile").write_text("FROM python:3.13-slim\n", encoding="utf-8")
+    (folder / "Dockerfile.dev").write_text("FROM python:3.12-alpine\n", encoding="utf-8")
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is None
+    assert any("Several Dockerfiles" in note for note in data["notes"])
+    assert fake_pypi == []
+    assert gap_wheels.calls == 0
+
+
+def test_check_project_pin_and_ci_targets(fake_pypi, tmp_path, fixtures, monkeypatch):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / ".python-version").write_text("3.13.1\n", encoding="utf-8")
+    monkeypatch.setattr(
+        mcp,
+        "suggest",
+        lambda folder: Suggestions(
+            targets=[Found("linux-x86_64", ".github/workflows/ci.yml", 5, "ubuntu-22.04", glibc="2.35")]
+        ),
+    )
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["targets"] == ["3.13 linux-x86_64"]
+    assert data["targets_from"]["python"]["source"] == ".python-version"
+    assert data["targets_from"]["targets"]["findings"][0]["file"] == ".github/workflows/ci.yml"
+
+
+def test_check_project_offline_config_is_not_overridden(fake_pypi, gap_wheels, tmp_path, fixtures):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython = "3.13"\ntargets = ["linux-x86_64"]\noffline = true\n', encoding="utf-8"
+    )
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is not None
+    assert any("offline mode retained" in note for note in data["notes"])
+    assert fake_pypi == []
+    assert gap_wheels.calls == 0
+
+
+def test_check_project_requires_a_folder(tmp_path):
+    file = tmp_path / "requirements.txt"
+    file.write_text("purewheel==3.1\n", encoding="utf-8")
+    (_, reply) = run(init(), call("check_project", path=str(file)))
+    assert reply["result"]["isError"] is True
+    assert "pass a project folder" in reply["result"]["content"][0]["text"]
 
 
 def test_check_package(fake_pypi):
