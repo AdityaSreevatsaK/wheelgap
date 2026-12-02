@@ -1,0 +1,60 @@
+name: Issue 892 project discovery validation
+
+on:
+  push:
+    branches: [validation/892-check-project]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 07ca94eb0249d8ea5f73c629d7004ae30984b609
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "07ca94eb0249d8ea5f73c629d7004ae30984b609"
+          git diff --check HEAD^ HEAD
+      - name: Focused MCP protocol tests
+        run: uv run --python ${{ matrix.python }} --group dev pytest tests/test_mcp.py -q
+      - name: Full offline suite
+        if: matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev pytest -q
+      - name: Prove new tool tests fail against original server
+        if: matrix.python == '3.14'
+        run: |
+          git checkout HEAD^ -- src/wheelgap/mcp.py
+          status=0
+          uv run --python 3.14 --group dev pytest tests/test_mcp.py -k test_check_project -q > "$RUNNER_TEMP/regression-proof.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/regression-proof.txt"
+          git restore --source=HEAD --staged --worktree src/wheelgap/mcp.py
+          test "$status" = 1
+          grep -Eq '[1-9][0-9]* failed' "$RUNNER_TEMP/regression-proof.txt"
+      - name: Lint
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev ruff check .
+      - name: Types
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev mypy
+      - name: Formatting
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev ruff format --check --diff .
+      - name: Strict documentation build
+        if: always() && matrix.python == '3.14'
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: uv run --locked --only-group docs mkdocs build --strict --site-dir _site
