@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 07ca94eb0249d8ea5f73c629d7004ae30984b609
+          ref: 885629ccdea9500dcb1734d7a04e22a837bd9ce6
           fetch-depth: 2
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
@@ -27,7 +27,7 @@ jobs:
           enable-cache: false
       - name: Verify candidate
         run: |
-          test "$(git rev-parse HEAD)" = "07ca94eb0249d8ea5f73c629d7004ae30984b609"
+          test "$(git rev-parse HEAD)" = "885629ccdea9500dcb1734d7a04e22a837bd9ce6"
           git diff --check HEAD^ HEAD
       - name: Focused MCP protocol tests
         run: uv run --python ${{ matrix.python }} --group dev pytest tests/test_mcp.py -q
