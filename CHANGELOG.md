@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP clients can now offer three prompts for checking a project, explaining an install failure and checking a Python upgrade. (#891, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
+
 ## 0.16.0 (2026-12-01)
 
 Upgrade note: a `compare-to` gate (and `wheelgap diff`) without `-p` now checks each side on its own Python, from `.python-version`, `python` in `[tool.wheelgap]` or `--dockerfile`, so a pull request that bumps it can now fail; when neither side names a Python, the gate stops with an error instead of checking the runner's (add `-p`, or one of those). With `-p`, the gate compares as before. `--dockerfile-inputs` reads some Dockerfiles it refused (a `pip uninstall` of pip itself, a `UV_*` value another command on the line sets, an `ENV` or `ARG` it can't split) and refuses a few `UV_*` values it passed (an undeclared name, a single-quoted `$`, `$((…))`, and one made from an `ARG` with no default: pass the `--build-arg` your build uses to wheelgap too). A flag such as `--link-mode` now wins over its `UV_*` variable. `--from-log` on a uv log can say `source` where it said `missing`. `--fix --build-info` on glibc 2.28 and 2.34 targets gives `dnf` packages instead of `apt-get`, with a new `build_packages.distro` value. Otherwise `--json` only adds keys.
