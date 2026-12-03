@@ -34,11 +34,15 @@ the command line. `list_targets` and `suggest_targets` contact nothing. Like whe
 - `check_project` (Unreleased): start here when checking a project folder.
   Pass only `path`. It finds the same input as the CLI, reports it in
   `directory_inputs`, and discovers Python and platforms from
-  `[tool.wheelgap]`, then a single Dockerfile's final image, then CI findings
-  and `.python-version`. Explicit configuration wins per axis; the pin
-  supplies Python before CI. `targets_from` explains where each axis came
+  `[tool.wheelgap]`, then a single Dockerfile at the project root (its final
+  image, whose glibc or musl version wins over `[tool.wheelgap]`'s, as with
+  `--dockerfile`), then `.python-version` for Python and `[tool.uv]
+  required-environments` for platforms, then CI findings. Explicit
+  configuration wins per axis. `targets_from` explains where each axis came
   from, including file and line for CI findings. Missing or ambiguous
-  targets return `ok: null` and `passes: null`, not a compatibility verdict.
+  targets return `ok: null` and `passes: null`, not a compatibility verdict:
+  so do several Dockerfiles, one that isn't at the root, a Dockerfile that
+  can't be read, and CI files that can't be read when CI supplies an axis.
   Otherwise the answer is the same as `check_lockfile` with `fix: true`;
   offline projects keep offline mode and omit network-dependent fixes.
   Confirm CI and Docker image defaults match the intended deployment.

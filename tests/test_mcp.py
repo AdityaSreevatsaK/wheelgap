@@ -213,6 +213,98 @@ def test_check_project_offline_config_is_not_overridden(fake_pypi, gap_wheels, t
     assert gap_wheels.calls == 0
 
 
+def test_check_project_unreadable_dockerfile_is_not_a_verdict(fake_pypi, gap_wheels, tmp_path, fixtures, monkeypatch):
+    # The one that can't be read may be the deployment image: no verdict from the other.
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "Dockerfile").write_text("FROM python:3.13-slim\n", encoding="utf-8")
+
+    def files(folder, found):
+        found.unreadable.append(Unreadable("Dockerfile.prod.j2", None, "a template"))
+        return [folder / "Dockerfile"]
+
+    monkeypatch.setattr(mcp, "dockerfiles", files)
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is None and data["passes"] is None
+    assert any("Dockerfile.prod.j2" in note for note in data["notes"])
+    assert fake_pypi == []
+    assert gap_wheels.calls == 0
+
+
+def test_check_project_nested_dockerfile_is_not_a_verdict(fake_pypi, gap_wheels, tmp_path, fixtures):
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "tools").mkdir()
+    (folder / "tools" / "Dockerfile").write_text("FROM python:3.13-slim\n", encoding="utf-8")
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is None
+    assert any("tools/Dockerfile isn't at the project root" in note for note in data["notes"])
+    assert fake_pypi == []
+
+
+def test_check_project_unreadable_ci_is_not_a_verdict(fake_pypi, gap_wheels, tmp_path, fixtures, monkeypatch):
+    # A job whose runs-on can't be read may run on a platform the others don't.
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / ".python-version").write_text("3.13\n", encoding="utf-8")
+    monkeypatch.setattr(
+        mcp,
+        "suggest",
+        lambda folder: Suggestions(
+            targets=[Found("linux-x86_64", ".github/workflows/lint.yml", 5, "ubuntu-latest")],
+            unreadable=[Unreadable(".github/workflows/ci.yml", 7, "runs-on is an expression")],
+        ),
+    )
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is None
+    assert any("CI files couldn't be read" in note for note in data["notes"])
+    assert fake_pypi == []
+
+
+def test_check_project_image_libc_beats_config(tmp_path, fixtures, monkeypatch):
+    # As with --dockerfile: the image's glibc is what its pip accepts, whatever [tool.wheelgap] says.
+    from wheelgap.dockerfile import ImageTarget
+
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / "pyproject.toml").write_text('[tool.wheelgap]\nglibc = "2.39"\n', encoding="utf-8")
+    (folder / "Dockerfile").write_text("FROM python:3.12-slim-bullseye\n", encoding="utf-8")
+    monkeypatch.setattr(mcp, "read_dockerfile", lambda path: ImageTarget("3.12", "linux-x86_64", glibc="2.31"))
+    seen = {}
+
+    def check(args, *, lockfile=True):
+        seen.update(args, lockfile=lockfile)
+        return {"notes": []}
+
+    monkeypatch.setattr(mcp, "_check_lockfile", check)
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert seen["glibc"] == "2.31"
+    assert seen["lockfile"] is False  # its errors mustn't advise check_lockfile's own arguments
+    assert any("glibc 2.31" in note for note in data["notes"])
+
+
+def test_check_project_required_environments_before_ci(fake_pypi, tmp_path, fixtures, monkeypatch):
+    # As the CLI reads it with no -t: the project's declared environments, not the CI runners.
+    folder = project_lockfile(tmp_path, fixtures)
+    (folder / ".python-version").write_text("3.13\n", encoding="utf-8")
+    (folder / "pyproject.toml").write_text(
+        "[tool.uv]\nrequired-environments = [\"sys_platform == 'win32' and platform_machine == 'ARM64'\"]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        mcp,
+        "suggest",
+        lambda folder: Suggestions(targets=[Found("linux-x86_64", ".github/workflows/ci.yml", 5, "ubuntu-latest")]),
+    )
+    (_, reply) = run(init(), call("check_project", path=str(folder)))
+    data = reply["result"]["structuredContent"]
+    assert data["targets"] == ["3.13 win-arm64"]
+    assert data["targets_from"]["targets"] == {
+        "source": "pyproject.toml [tool.uv] required-environments",
+        "values": ["win-arm64"],
+    }
+
+
 def test_check_project_requires_a_folder(tmp_path):
     file = tmp_path / "requirements.txt"
     file.write_text("purewheel==3.1\n", encoding="utf-8")

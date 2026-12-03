@@ -944,8 +944,9 @@ def _check_package(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _check_lockfile(args: dict[str, Any]) -> dict[str, Any]:
-    """Run the command line itself with --json, so config, notes and skipped packages are exactly the CLI's."""
+def _check_lockfile(args: dict[str, Any], *, lockfile: bool = True) -> dict[str, Any]:
+    """Run the command line itself with --json, so config, notes and skipped packages are exactly the CLI's.
+    lockfile=False: for check_project, whose errors can't advise check_lockfile's own arguments."""
     _check_keys("check_lockfile", args)
     dependencies = _flag(args, "dependencies")
     fix = _flag(args, "fix")
@@ -980,7 +981,7 @@ def _check_lockfile(args: dict[str, Any]) -> dict[str, Any]:
         argv += ["--deps", "--explain", "--no-suggest", "--no-notes", "--no-build-info"]
     if fix:
         argv.append("--fix")
-    return _run_cli(argv, path, lockfile=True)
+    return _run_cli(argv, path, lockfile=lockfile)
 
 
 def _check_dockerfile(args: dict[str, Any]) -> dict[str, Any]:
@@ -1615,12 +1616,22 @@ def _check_project(args: dict[str, Any]) -> dict[str, Any]:
         found = Suggestions()
         files = dockerfiles(folder, found)
         if found.unreadable:
+            # One of these may be the deployment image: a verdict from the others could be for the wrong one.
             notes.extend(f"{u.path}: {_clip(u.reason)}" for u in found.unreadable)
+            return no_verdict(
+                "A Dockerfile couldn't be read; name the deployment Python and platforms in [tool.wheelgap]."
+            )
         if len(files) > 1:
             return no_verdict("Several Dockerfiles found; choose the deployment Dockerfile or set [tool.wheelgap].")
         if files:
             dockerfile = files[0]
             name = dockerfile.relative_to(folder).as_posix()
+            if dockerfile.parent != folder:
+                # A Dockerfile under scripts/ or tools/ is as likely a helper image as the deployment.
+                return no_verdict(
+                    f"{name} isn't at the project root, so it may not be the deployment image; use check_dockerfile "
+                    "with it, or set [tool.wheelgap]."
+                )
             try:
                 image = read_dockerfile(dockerfile)
             except (DockerfileError, OSError) as e:
@@ -1633,10 +1644,12 @@ def _check_project(args: dict[str, Any]) -> dict[str, Any]:
             if not platforms:
                 platforms = [image.platform]
                 provenance["targets"] = {"source": name, "values": platforms}
-                if image.glibc and "glibc" not in floors and "distro" not in config:
-                    floors["glibc"] = image.glibc
-                if image.musl and "musl" not in floors and "distro" not in config:
-                    floors["musl"] = image.musl
+                # As with --dockerfile: the image's own libc beats [tool.wheelgap]'s glibc, musl and distro.
+                for key, value in (("glibc", image.glibc), ("musl", image.musl)):
+                    if value:
+                        if key in floors and floors[key] != value:
+                            notes.append(f"{name}'s image has {key} {value}; the check uses it, not [tool.wheelgap]'s.")
+                        floors[key] = value
             notes.append(f"{name}: final-stage image defaults apply; confirm any build-time platform or ARG overrides.")
         else:
             suggestions = suggest(folder)
@@ -1652,7 +1665,25 @@ def _check_project(args: dict[str, Any]) -> dict[str, Any]:
                         "values": pythons,
                         "findings": to_json(suggestions)["python"],
                     }
+            if not platforms and pythons and pyproject.is_file():
+                # As the CLI does with no -t and no [tool.wheelgap] targets: the project's own declared environments.
+                err = io.StringIO()
+                try:
+                    with contextlib.redirect_stderr(err):
+                        declared = cli.load_uv_targets(pyproject, pythons)
+                except SourceError as e:
+                    raise ToolError(_clip(str(e))) from e
+                if declared:
+                    platforms = declared
+                    provenance["targets"] = {
+                        "source": "pyproject.toml [tool.uv] required-environments",
+                        "values": declared,
+                    }
+                    if any(p.startswith("musl-") for p in declared):
+                        notes.append("Linux markers in required-environments select both glibc and musl targets.")
+            used_ci = provenance.get("python", {}).get("source") == "CI"
             if not platforms and suggestions.targets:
+                used_ci = True
                 platforms = list(dict.fromkeys(f.value for f in suggestions.targets))
                 provenance["targets"] = {
                     "source": "CI",
@@ -1665,6 +1696,11 @@ def _check_project(args: dict[str, Any]) -> dict[str, Any]:
                 notes.extend(suggestions.left_out())
                 notes.append("CI targets are suggestions; confirm they match deployment. The check covers their union.")
             notes.extend(f"{u.path}: {_clip(u.reason)}" for u in suggestions.unreadable if u not in found.unreadable)
+            if used_ci and suggestions.unreadable:
+                # An unread job may run on a platform or Python the read ones don't: a verdict could miss it.
+                return no_verdict(
+                    "Some CI files couldn't be read; name the deployment Python and platforms in [tool.wheelgap]."
+                )
 
     if not pythons or not platforms:
         missing = " and ".join(axis for axis, values in (("Python", pythons), ("platforms", platforms)) if not values)
@@ -1681,7 +1717,7 @@ def _check_project(args: dict[str, Any]) -> dict[str, Any]:
         "fix": not offline,
         **{key.replace("-", "_"): value for key, value in floors.items()},
     }
-    result = _check_lockfile(check_args)
+    result = _check_lockfile(check_args, lockfile=False)
     if offline:
         notes.append("Project offline mode retained; fix suggestions requiring lookups are unavailable.")
     result["targets_from"] = provenance
