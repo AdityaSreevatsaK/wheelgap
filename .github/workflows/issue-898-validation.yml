@@ -1,0 +1,61 @@
+name: Issue 898 structured fix commands validation
+
+on:
+  push:
+    branches: [validation/898-fix-commands]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b154b28cb09166eead287bc2ced2165beacc10c6
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "b154b28cb09166eead287bc2ced2165beacc10c6"
+          test "$(git rev-parse HEAD^)" = "d826008f05b85589e636973c10df8a7c30d04b70"
+          git diff --check HEAD^ HEAD
+      - name: Focused fix and MCP tests
+        run: uv run --python ${{ matrix.python }} --group dev pytest tests/test_fix.py tests/test_mcp.py -q
+      - name: Full offline suite
+        if: matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev pytest -q
+      - name: Prove new tests fail without implementation
+        if: matrix.python == '3.14'
+        run: |
+          git checkout HEAD^ -- src/wheelgap/fix.py src/wheelgap/cli.py src/wheelgap/mcp.py
+          status=0
+          uv run --python 3.14 --group dev pytest tests/test_fix.py tests/test_mcp.py -k test_structured_fix_commands -q > "$RUNNER_TEMP/regression-proof.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/regression-proof.txt"
+          git restore --source=HEAD --staged --worktree src/wheelgap/fix.py src/wheelgap/cli.py src/wheelgap/mcp.py
+          test "$status" = 1
+          grep -Eq '[1-9][0-9]* failed' "$RUNNER_TEMP/regression-proof.txt"
+      - name: Lint
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev ruff check .
+      - name: Types
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev mypy
+      - name: Formatting
+        if: always() && matrix.python == '3.14'
+        run: uv run --python 3.14 --group dev ruff format --check --diff .
+      - name: Strict documentation build
+        if: always() && matrix.python == '3.14'
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: uv run --locked --only-group docs mkdocs build --strict --site-dir _site
