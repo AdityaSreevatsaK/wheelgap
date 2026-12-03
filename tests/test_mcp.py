@@ -261,12 +261,13 @@ def test_check_project_unreadable_ci_is_not_a_verdict(fake_pypi, gap_wheels, tmp
     assert fake_pypi == []
 
 
-def test_check_project_image_libc_beats_config(tmp_path, fixtures, monkeypatch):
+@pytest.mark.parametrize("setting", ['glibc = "2.39"', 'distro = "ubuntu-24.04"'])
+def test_check_project_image_libc_beats_config(tmp_path, fixtures, monkeypatch, setting):
     # As with --dockerfile: the image's glibc is what its pip accepts, whatever [tool.wheelgap] says.
     from wheelgap.dockerfile import ImageTarget
 
     folder = project_lockfile(tmp_path, fixtures)
-    (folder / "pyproject.toml").write_text('[tool.wheelgap]\nglibc = "2.39"\n', encoding="utf-8")
+    (folder / "pyproject.toml").write_text(f"[tool.wheelgap]\n{setting}\n", encoding="utf-8")
     (folder / "Dockerfile").write_text("FROM python:3.12-slim-bullseye\n", encoding="utf-8")
     monkeypatch.setattr(mcp, "read_dockerfile", lambda path: ImageTarget("3.12", "linux-x86_64", glibc="2.31"))
     seen = {}
@@ -280,7 +281,8 @@ def test_check_project_image_libc_beats_config(tmp_path, fixtures, monkeypatch):
     data = reply["result"]["structuredContent"]
     assert seen["glibc"] == "2.31"
     assert seen["lockfile"] is False  # its errors mustn't advise check_lockfile's own arguments
-    assert any("glibc 2.31" in note for note in data["notes"])
+    if setting.startswith("glibc"):
+        assert any("glibc 2.31" in note for note in data["notes"])
 
 
 def test_check_project_required_environments_before_ci(fake_pypi, tmp_path, fixtures, monkeypatch):

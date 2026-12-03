@@ -220,9 +220,10 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Check a project's own targets",
         "description": (
             "First call for checking a project folder. Find the input as wheelgap does and discover Python and "
-            "platforms from [tool.wheelgap], then a Dockerfile's final stage, then CI and .python-version. "
-            "Return check_lockfile's gaps and fixes, directory_inputs and targets_from (where each axis came "
-            "from). If either axis is missing or Dockerfiles are ambiguous, return ok: null, not a verdict. "
+            "platforms from [tool.wheelgap], then a Dockerfile at the project root (its final stage), then "
+            ".python-version and [tool.uv] required-environments, then CI. Return check_lockfile's gaps and fixes, "
+            "directory_inputs and targets_from (where each axis came from). If either axis is missing, or "
+            "Dockerfiles or CI files are ambiguous or unreadable, return ok: null, not a verdict. "
             "Never use the server's Python or default platforms. Respect offline configuration; no fixes "
             "requiring lookups in offline mode. Does not change project files."
         ),
@@ -2143,7 +2144,7 @@ class Server:
             text = (
                 str(e)
                 if isinstance(e, ToolError)
-                else _translate_cli_message(str(e), lockfile=name in ("check_lockfile", "check_project"))
+                else _translate_cli_message(str(e), lockfile=name == "check_lockfile")
             )
             if notes:
                 text += "\n\n" + "\n".join(notes)
