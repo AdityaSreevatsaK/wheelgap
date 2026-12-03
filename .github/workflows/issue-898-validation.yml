@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 75b064dc5ce1673a06477c7813f37cc691f7a10e
+          ref: 6f41fc326f4fade3e33577992ec84d481d50d5b6
           fetch-depth: 2
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
@@ -27,7 +27,7 @@ jobs:
           enable-cache: false
       - name: Verify candidate
         run: |
-          test "$(git rev-parse HEAD)" = "75b064dc5ce1673a06477c7813f37cc691f7a10e"
+          test "$(git rev-parse HEAD)" = "6f41fc326f4fade3e33577992ec84d481d50d5b6"
           test "$(git rev-parse HEAD^)" = "d826008f05b85589e636973c10df8a7c30d04b70"
           git diff --check HEAD^ HEAD
       - name: Focused fix and MCP tests
