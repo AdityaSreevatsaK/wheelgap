@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add a read-only MCP `check_project` tool to discover a project's input and deployment targets before checking wheels and suggesting fixes; return no verdict when targets cannot be determined. (#919, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
+- The agent guides and `check-wheels` skill explain how to read the coverage tracker's per-package JSON without a shell: the URL, its keys and statuses, and its limits (#915, thanks [@Daiyuanranfeng](https://github.com/Daiyuanranfeng))
 
 ## 0.17.0 (2026-12-02)
 
