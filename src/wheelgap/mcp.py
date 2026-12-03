@@ -1467,6 +1467,14 @@ def _run_cli(
         result["gap_wheel_about"] = gapwheels.ABOUT
     if "fix_summary" in data:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         result["fix_summary"] = data["fix_summary"]
+    if "fix_commands" in data:
+        result["fix_commands"] = [
+            step | {
+                "targets": [label[t] for t in step["targets"]],
+                "expect": [e | {"targets": [label[t] for t in e["targets"]]} for e in step["expect"]],
+            }
+            for step in data["fix_commands"]
+        ]
     return result
 
 
