@@ -196,7 +196,7 @@ The docs cover [inputs and dependency selection](https://wheelgap.github.io/whee
 
 Installing a package from source runs that package's own build code on your machine, the way an npm install script does. pnpm now refuses those scripts unless you allow them; uv and pip can refuse to build too (uv's `no-build`, pip's `--only-binary :all:`), but turning that on breaks any install that needs a build somewhere you ship. `wheelgap lockdown` works out which packages really have to build on your targets and prints the settings that refuse every other build (the example at the top).
 
-For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
+For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. `--lockdown-format env` (or `dockerfile`) prints a uv plan as environment variables for a CI job or a Dockerfile instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
 
 ## Targets
 
@@ -277,6 +277,8 @@ wheelgap ships a **`check-wheels` skill** that teaches coding agents to run it, 
 ```
 
 **Codex, Cursor, GitHub Copilot and others:** run `npx skills add wheelgap/wheelgap`, or copy [`integrations/claude-code/skills/check-wheels/`](integrations/claude-code/skills/check-wheels/) into your project's `.agents/skills/` folder. For a Cursor project rule instead, copy [`integrations/cursor/wheelgap.mdc`](integrations/cursor/wheelgap.mdc) to `.cursor/rules/`.
+
+**In your project's `AGENTS.md`:** a [copy-paste block](docs/agents.md#for-your-projects-agentsmd) tells Codex, Copilot's coding agent, Cursor, Jules, Amp and other agents that read `AGENTS.md` to run wheelgap when they change dependencies, with nothing to install but uv.
 
 **As an MCP server:** `wheelgap-mcp` lets any agent that speaks the [Model Context Protocol](https://modelcontextprotocol.io/) call wheelgap as a tool, with read-only `check_package`, `check_lockfile`, `check_dockerfile`, `check_dist`, `diff_lockfiles`, `explain_install_failure`, `suggest_targets` and `list_targets` tools. For Claude Code:
 
