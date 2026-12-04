@@ -4,6 +4,7 @@ conftest.py (the autouse gap_wheels fixture): never the network."""
 import json
 import tomllib
 import urllib.error
+from datetime import UTC, datetime
 
 import pytest
 from conftest import FAKE_INDEX
@@ -1879,7 +1880,7 @@ def test_structured_fix_commands_known_edit(capsys, fake_pypi, gap_wheels, tmp_p
     assert step["command"] == ["uv", "lock"]
     assert step["cwd"] == str(tmp_path)
     assert step["edits"] == [
-        {"file": str(tmp_path / "pyproject.toml"), "old": "asyncpg==0.29.0", "new": "asyncpg>=0.30.0", "script": False}
+        {"file": str(tmp_path / "pyproject.toml"), "from": "asyncpg==0.29.0", "to": "asyncpg>=0.30.0", "script": False}
     ]
     assert step["expect"] == [{"package": "asyncpg", "at_least": "0.30.0", "targets": ["linux-aarch64"]}]
 
@@ -3129,3 +3130,88 @@ def test_structured_fix_commands_split_versions(tmp_path):
         {"package": "x", "at_least": "2", "targets": [targets[0].label(False)]},
         {"package": "x", "at_least": "3", "targets": [targets[1].label(False)]},
     ]
+
+
+def _uv_cell(tmp_path, name="uv.lock", cutoff=None, **source):
+    target = build_targets(["3.14t"], ["win-arm64"])[0]
+    source = Source(name, kind="uv", path=tmp_path / name, uv_pyproject=tmp_path / "pyproject.toml", **source)
+    return fix.Cell(Row(Package("x", "1"), {target: Status.SOURCE}), target, source, fix.UPGRADE, "2", cutoff=cutoff)
+
+
+def test_structured_fix_commands_uv_split_versions(tmp_path):
+    """uv locks one release of x for every target: no one uv lock --upgrade-package reaches 2 here and 3 there."""
+    targets = build_targets(["3.14t"], ["win-arm64", "linux-x86_64"])
+    row = Row(Package("x", "1"), dict.fromkeys(targets, Status.SOURCE))
+    source = Source("uv.lock", kind="uv", path=tmp_path / "uv.lock", uv_pyproject=tmp_path / "pyproject.toml")
+    cells = [
+        fix.Cell(row, target, source, fix.UPGRADE, version) for target, version in zip(targets, ["2", "3"], strict=True)
+    ]
+    (step,) = fix.commands_json(cells, False)
+    assert "command" not in step and "cwd" not in step and "then" not in step
+    assert step["reason"] == step["advice"]
+    assert step["reason"].startswith("No one release of x has wheels for all of these targets (")
+    assert step["reason"].endswith("): pick the one for the targets you need.")
+    assert [e["at_least"] for e in step["expect"]] == ["2", "3"]
+
+
+def test_structured_fix_commands_uv_override(tmp_path):
+    """uv lock can't move past a [manifest] override of the package: no command, though the text names one."""
+    overrides = {"overrides": [{"name": "X", "specifier": "<2"}]}
+    cell = _uv_cell(tmp_path, uv_manifest=overrides)
+    (step,) = fix.commands_json([cell], False)
+    assert "command" not in step and "override" in step["reason"]
+    assert step["advice"] == " ".join(fix.how(cell.source, [cell]))
+    # Another package's override leaves x's command.
+    (step,) = fix.commands_json([_uv_cell(tmp_path, uv_manifest={"overrides": [{"name": "y"}]})], False)
+    assert step["command"] == ["uv", "lock", "--upgrade-package", "x"]
+
+
+def test_structured_fix_commands_uv_lock_named_otherwise(tmp_path):
+    """uv lock in the folder updates uv.lock, not uv-linux.lock."""
+    cell = _uv_cell(tmp_path, "uv-linux.lock")
+    (step,) = fix.commands_json([cell], False)
+    assert "command" not in step and "uv-linux.lock" in step["reason"]
+    assert step["advice"] == " ".join(fix.how(cell.source, [cell]))
+
+
+def test_structured_fix_commands_uv_cutoff(tmp_path):
+    """A release uploaded after uv's exclude-newer: the cutoff must move first, so there's no command."""
+    cell = _uv_cell(tmp_path, cutoff=(datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 6, 1, tzinfo=UTC)))
+    (step,) = fix.commands_json([cell], False)
+    assert "command" not in step and step["reason"]
+    assert step["advice"] == " ".join(fix.how(cell.source, [cell]))
+    assert step["advice"].startswith("First move uv's exclude-newer")
+
+
+def test_structured_fix_commands_constraint_relax(tmp_path):
+    """A -c constraint that leaves the release out must be relaxed first: no command."""
+    target = build_targets(["3.14t"], ["win-arm64"])[0]
+    source = Source(
+        "requirements.txt", kind="requirements", path=tmp_path / "requirements.txt", constraint_specs={"x": {"<2"}}
+    )
+    cell = fix.Cell(Row(Package("x", "1"), {target: Status.SOURCE}), target, source, fix.UPGRADE, "2")
+    (step,) = fix.commands_json([cell], False)
+    assert "command" not in step
+    assert step["reason"] == "The cutoff or a constraint must be changed before an exact command can be given."
+    assert step["advice"].startswith("Relax x<2 in the -c constraints of requirements.txt")
+
+
+def test_structured_fix_commands_refuse_two_edits_of_one_requirement(tmp_path, monkeypatch):
+    """One requirement that needs a different edit on each target has no one edit to make: no command."""
+    targets = build_targets(["3.14t"], ["win-arm64", "linux-x86_64"])
+    source = Source("uv.lock", kind="uv", path=tmp_path / "uv.lock", uv_pyproject=tmp_path / "pyproject.toml")
+    cells = [
+        fix.Cell(Row(Package("x", pinned), {target: Status.SOURCE}), target, source, fix.UPGRADE, version)
+        for target, pinned, version in zip(targets, ["1", "1.5"], ["2", "3"], strict=True)
+    ]
+    pyproject = str(tmp_path / "pyproject.toml")
+    monkeypatch.setattr(fix, "edits", lambda c: (fix.Edit(pyproject, "x<2", f"x>={c.version}"),))
+    (step,) = fix.commands_json(cells, False)
+    assert "command" not in step
+    assert step["reason"] == "The same requirement needs different edits on different targets."
+    assert step["edits"] == []
+    # One edit for both: the command, with it.
+    monkeypatch.setattr(fix, "edits", lambda c: (fix.Edit(pyproject, "x<2", "x>=3"),))
+    (step,) = fix.commands_json(cells, False)
+    assert step["command"] == ["uv", "lock"] and step["then"] == [["uv", "sync"]]
+    assert step["edits"] == [{"file": pyproject, "from": "x<2", "to": "x>=3", "script": False}]

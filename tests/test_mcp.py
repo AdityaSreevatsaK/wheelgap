@@ -4429,3 +4429,22 @@ def test_structured_fix_commands_mcp(fake_pypi, tmp_path):
     assert step["targets"] == ["3.14t win-arm64"]
     assert step["expect"] == [{"package": "fixme", "at_least": "1.3", "targets": ["3.14t win-arm64"]}]
     assert "command" not in step and step["reason"]
+
+
+def test_structured_fix_commands_mcp_command(fake_pypi, tmp_path):
+    """A uv.lock's entry keeps its command, cwd and then; only targets and expect get the full labels."""
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\nrequires-python = ">=3.12"\n\n[[package]]\nname = "fixme"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'sdist = { url = "https://files.pythonhosted.org/fixme-1.0.tar.gz" }\n',
+        encoding="utf-8",
+    )
+    (_, reply) = run(init(), call("check_lockfile", path=str(lock), fix=True, **FT_WIN_ARM))
+    (step,) = reply["result"]["structuredContent"]["fix_commands"]
+    assert step["command"] == ["uv", "lock", "--upgrade-package", "fixme"]
+    assert step["cwd"] == str(tmp_path)
+    assert step["then"] == [["uv", "sync"]]
+    assert step["targets"] == ["3.14t win-arm64"]
+    assert step["expect"] == [{"package": "fixme", "at_least": "1.3", "targets": ["3.14t win-arm64"]}]
+    assert "reason" not in step

@@ -249,7 +249,7 @@
         },
         "fix_commands": {
             "type": "array",
-            "description": "Unreleased: with --fix, exact upgrade steps or manual advice, grouped by input. Commands are argument arrays, never executed. Verify the expected release on each target before following then; no command when any prerequisite is unknown. Gap wheels are not commands.",
+            "description": "Present only with --fix: exact upgrade steps or manual advice, grouped by input. Commands are argument arrays, never executed. Verify the expected release on each target before following then; no command when any prerequisite is unknown. Gap wheels are not commands.",
             "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -324,18 +324,18 @@
                             "additionalProperties": false,
                             "required": [
                                 "file",
-                                "old",
-                                "new",
+                                "from",
+                                "to",
                                 "script"
                             ],
                             "properties": {
                                 "file": {
                                     "type": "string"
                                 },
-                                "old": {
+                                "from": {
                                     "type": "string"
                                 },
-                                "new": {
+                                "to": {
                                     "type": "string"
                                 },
                                 "script": {

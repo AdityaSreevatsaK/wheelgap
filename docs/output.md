@@ -564,9 +564,10 @@ The top-level `fix_summary` counts them: `{"gaps": 6, "upgrade": 4, "gap_wheel":
 "uv_may_fork": 0}`, where `none` counts only the gaps with no known fix and `gaps` is the sum of the other five. `gap_wheels` still
 lists every cell a gap wheel fills, the fallback ones too.
 
-The upcoming `fix_commands` list groups official upgrade advice by input. Each entry includes `source`,
-`packages`, `targets`, `expect` (package, minimum version and affected target labels), `edits` (absolute file,
-old and new requirement, and whether it is in a script block), and the existing plain-text `advice`.
+The top-level `fix_commands` list groups official upgrade advice by input. Each entry includes `source`,
+`packages`, `targets`, `expect` (package, minimum version and affected target labels), `edits` (absolute `file`,
+the requirement `from` and `to`, as in `fix`'s `edits`, and `script`: whether it is in a script block), and the
+plain-text `advice`.
 When exact steps are known, `command` is an argument array, `cwd` is the absolute working directory,
 and `then` contains subsequent argument arrays (such as uv sync). Apply the edits first, verify the
 expected release on each affected target before subsequent steps, and rerun wheelgap. If the working
