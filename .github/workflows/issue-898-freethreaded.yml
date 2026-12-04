@@ -1,0 +1,42 @@
+name: Issue 898 free-threaded CI diagnosis
+
+on:
+  push:
+    branches: [validation/898-freethreaded]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ["67ecfc26c75e22875e898814b864df9cb5d47bb0", "ac4d5ad9f82ba2068cd020f8058112d36dcdb42a"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify revision and Python
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          uv run --python 3.14t --group dev python -VV
+      - name: Repeat failing test in independent processes
+        run: |
+          status=0
+          for n in 1 2 3; do
+            echo "Attempt $n"
+            uv run --python 3.14t --group dev pytest -q 'tests/test_suggest_targets_fuzz.py::test_round5_never_disagrees_with_pyyaml[True]' || status=1
+          done
+          exit "$status"
+      - name: Full free-threaded offline suite
+        if: always()
+        run: uv run --python 3.14t --group dev pytest -q
