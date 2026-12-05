@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {issue: "900", revision: "311df5851f89578f8c48d7d088d768c2edfc91ab", tests: "tests/test_action_compare.py", python: "3.11"}
-          - {issue: "900", revision: "311df5851f89578f8c48d7d088d768c2edfc91ab", tests: "tests/test_action_compare.py", python: "3.14"}
-          - {issue: "890", revision: "872b79d5b695ed66ea16f4686b79d366cf612bfe", tests: "tests/test_agent_pre_install.py", python: "3.11"}
-          - {issue: "890", revision: "872b79d5b695ed66ea16f4686b79d366cf612bfe", tests: "tests/test_agent_pre_install.py", python: "3.14"}
+          - {issue: "900", revision: "e172aceeb2389234cd5a33e396333b8132dfe34c", tests: "tests/test_action_compare.py", python: "3.11"}
+          - {issue: "900", revision: "e172aceeb2389234cd5a33e396333b8132dfe34c", tests: "tests/test_action_compare.py", python: "3.14"}
+          - {issue: "890", revision: "3ba027fc4a05c784e598474a4d59e36ed86a5fc9", tests: "tests/test_agent_pre_install.py", python: "3.11"}
+          - {issue: "890", revision: "3ba027fc4a05c784e598474a4d59e36ed86a5fc9", tests: "tests/test_agent_pre_install.py", python: "3.14"}
     name: Issue ${{ matrix.issue }} on Python ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
