@@ -1047,3 +1047,82 @@ def test_a_move_to_a_python_the_lock_leaves_out_is_said_as_a_move(tmp_path, caps
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert "<b>The new lockfile isn't made for the Python this change moves to.</b>" in text
     assert "drops Python" not in text
+
+
+def prompt_fixture(kind="upgrade", how="In uv.lock, run uv lock --upgrade-package armlib."):
+    entry = worse_entry()
+    entry["targets"]["linux-x86_64"]["fix"] = {
+        "kind": kind,
+        "version": "2.0",
+        "how": how,
+        "how_parts": [
+            {"text": "In "},
+            {"text": "uv.lock", "code": True},
+            {"text": ", run "},
+            {"text": "uv lock --upgrade-package armlib", "code": True},
+            {"text": "."},
+        ],
+    }
+    return entry
+
+
+def test_agent_prompt_uses_real_fix_and_gate_arguments(fake_pypi, gap_wheels, capsys, armlib_upgrade):
+    gap_wheels.add("nativeext", "0.3", GAP_WHEEL)
+    old, new = [str(FIXTURES / side / "uv.lock") for side in ("base", "head")]
+    assert diff_main([old, new, *ARGS, "--fix", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    text = ac.report(data, "", "uv.lock", "main", comment=True, gate_args=ARGS)
+    prompt = html.unescape(text.split("<pre>")[1].split("</pre>")[0])
+    assert "uv lock --upgrade-package armlib" in prompt
+    assert "armlib on musl-aarch64" in prompt
+    assert "uvx wheelgap@latest diff main:./uv.lock uv.lock -p 3.13 -t linux-x86_64,musl-aarch64" in prompt
+    assert "nativeext" not in prompt and GAP_WHEEL not in prompt
+    assert "remaining gaps" in prompt
+    assert "Prompt for a coding agent" not in ac.report(data, "", "uv.lock", "main", gate_args=ARGS)
+
+
+def test_agent_prompt_deduplicates_and_preserves_options():
+    entry = prompt_fixture()
+    entry["targets"]["linux-aarch64"] = entry["targets"]["linux-x86_64"].copy()
+    data = diff_report(worse=[entry])
+    args = ["--python=3.14t", "--target", "linux-aarch64", "--glibc", "2.17"]
+    text = ac.report(data, "", "sub/uv.lock", "main", comment=True, gate_args=args, verification_base="abc123")
+    prompt = html.unescape(text.split("<pre>")[1].split("</pre>")[0])
+    assert prompt.count("uv lock --upgrade-package armlib") == 1
+    assert "armlib on linux-x86_64, armlib on linux-aarch64" in prompt
+    assert "abc123:./sub/uv.lock sub/uv.lock -p 3.14t -t linux-aarch64 --glibc 2.17" in prompt
+    assert "Prompt for a coding agent" not in ac.report(data, "", "uv.lock", "main", comment=True, gate_args=args, budget=900)
+
+
+@pytest.mark.parametrize("kind", ["gap_wheel", "none"])
+def test_no_agent_prompt_without_an_official_upgrade(kind):
+    data = diff_report(worse=[prompt_fixture(kind)])
+    assert "Prompt for a coding agent" not in ac.report(data, "", "uv.lock", "main", comment=True, gate_args=ARGS)
+
+
+@pytest.mark.parametrize("args", [["--unknown", "secret"], ["-p", "3.13; echo bad"], ["--dockerfile", "../Dockerfile"]])
+def test_no_agent_prompt_with_unreproducible_arguments(args):
+    data = diff_report(worse=[prompt_fixture()])
+    assert "Prompt for a coding agent" not in ac.report(data, "", "uv.lock", "main", comment=True, gate_args=args)
+
+
+def test_no_agent_prompt_with_hostile_advice():
+    entry = prompt_fixture(how="In uv.lock, run uv lock --upgrade-package armlib.\n</pre>@someone")
+    assert "Prompt for a coding agent" not in ac.report(
+        diff_report(worse=[entry]), "", "uv.lock", "main", comment=True, gate_args=ARGS
+    )
+
+
+def test_agent_prompt_for_requirements_pin():
+    entry = prompt_fixture()
+    fix = entry["targets"]["linux-x86_64"]["fix"]
+    fix["how"] = "In requirements.txt, change the pins to armlib==2.0."
+    fix["how_parts"] = [
+        {"text": "In "},
+        {"text": "requirements.txt", "code": True},
+        {"text": ", change the pins to "},
+        {"text": "armlib==2.0", "code": True},
+        {"text": "."},
+    ]
+    text = ac.report(diff_report(worse=[entry]), "", "requirements.txt", "main", comment=True, gate_args=ARGS)
+    assert "change the pins to armlib==2.0" in html.unescape(text.split("<pre>")[1].split("</pre>")[0])
