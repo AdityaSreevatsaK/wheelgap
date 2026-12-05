@@ -1,0 +1,71 @@
+name: Validate issues 900 and 890 independently
+on:
+  push:
+    branches: [validation/900-890]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {issue: "900", revision: "311df5851f89578f8c48d7d088d768c2edfc91ab", tests: "tests/test_action_compare.py", python: "3.11"}
+          - {issue: "900", revision: "311df5851f89578f8c48d7d088d768c2edfc91ab", tests: "tests/test_action_compare.py", python: "3.14"}
+          - {issue: "890", revision: "872b79d5b695ed66ea16f4686b79d366cf612bfe", tests: "tests/test_agent_pre_install.py", python: "3.11"}
+          - {issue: "890", revision: "872b79d5b695ed66ea16f4686b79d366cf612bfe", tests: "tests/test_agent_pre_install.py", python: "3.14"}
+    name: Issue ${{ matrix.issue }} on Python ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+          test "$(git rev-parse HEAD^)" = "ed074396d493c240621266f4bc883eff6b9a8085"
+          uv run --python ${{ matrix.python }} --group dev python -VV
+      - name: Focused offline tests
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q ${{ matrix.tests }}
+      - name: Full offline regression suite
+        if: always() && matrix.python == '3.14'
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q
+      - name: Lint
+        if: always() && matrix.python == '3.14'
+        run: uv run --group dev ruff check --output-format=concise .
+      - name: Format check (print exact patch)
+        if: always() && matrix.python == '3.14'
+        run: uv run --group dev ruff format --check --diff .
+      - name: Type checks
+        if: always() && matrix.python == '3.14'
+        run: uv run --group dev mypy
+      - name: Strict docs build
+        if: always() && matrix.python == '3.14'
+        run: uv run --group docs mkdocs build --strict
+      - name: Negative proof on original source
+        if: always() && matrix.python == '3.14'
+        run: |
+          if [ "${{ matrix.issue }}" = "900" ]; then
+            git checkout "ed074396d493c240621266f4bc883eff6b9a8085" -- scripts/action_compare.py
+            set +e
+            uv run --group dev pytest -q tests/test_action_compare.py -k 'agent_prompt'
+            code=$?
+            set -e
+            test "$code" = 1
+          else
+            # The original plugin has no hook. Confirm the added tests cannot pass without it.
+            mv integrations/claude-code/hooks/pre_install.py "$RUNNER_TEMP/pre_install.py"
+            set +e
+            uv run --group dev pytest -q tests/test_agent_pre_install.py
+            code=$?
+            set -e
+            mv "$RUNNER_TEMP/pre_install.py" integrations/claude-code/hooks/pre_install.py
+            test "$code" = 2
+          fi
