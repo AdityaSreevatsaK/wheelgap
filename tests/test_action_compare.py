@@ -1066,7 +1066,8 @@ def prompt_fixture(kind="upgrade", how="In uv.lock, run uv lock --upgrade-packag
     return entry
 
 
-def test_agent_prompt_uses_real_fix_and_gate_arguments(fake_pypi, gap_wheels, capsys, armlib_upgrade):
+def test_agent_prompt_uses_real_fix_and_gate_arguments(fake_pypi, gap_wheels, capsys, armlib_upgrade, monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
     gap_wheels.add("nativeext", "0.3", GAP_WHEEL)
     old, new = [str(FIXTURES / side / "uv.lock") for side in ("base", "head")]
     assert diff_main([old, new, *ARGS, "--fix", "--json"]) == 1
@@ -1079,6 +1080,35 @@ def test_agent_prompt_uses_real_fix_and_gate_arguments(fake_pypi, gap_wheels, ca
     assert "nativeext" not in prompt and GAP_WHEEL not in prompt
     assert "remaining gaps" in prompt
     assert "Prompt for a coding agent" not in ac.report(data, "", "uv.lock", "main", gate_args=ARGS)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (r"D:\a\repo\repo", "In the project folder,"),
+        (r"D:\a\repo\repo\sub", "In sub,"),
+        (r"sub\project", "In sub/project,"),
+        (r"D:\a\other", None),
+        (r"sub\..\outside", None),
+        (r"sub\project;echo bad", None),
+        (r"D:relative\path", None),
+        (r"\\server\share\project", None),
+    ],
+)
+def test_agent_prompt_handles_windows_fix_paths(monkeypatch, path, expected):
+    monkeypatch.setenv("GITHUB_WORKSPACE", r"D:\a\repo\repo")
+    entry = prompt_fixture()
+    fix = entry["targets"]["linux-x86_64"]["fix"]
+    fix["how_parts"][1]["text"] = path
+    fix["how"] = "".join(piece["text"] for piece in fix["how_parts"])
+    text = ac.report(diff_report(worse=[entry]), "", "uv.lock", "main", comment=True, gate_args=ARGS)
+    if expected is None:
+        assert "Prompt for a coding agent" not in text
+    else:
+        prompt = html.unescape(text.split("<pre>")[1].split("</pre>")[0])
+        assert expected in prompt
+        assert "uv lock --upgrade-package armlib" in prompt
+        assert "\\" not in prompt
 
 
 def test_agent_prompt_deduplicates_and_preserves_options():

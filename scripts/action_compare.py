@@ -47,7 +47,7 @@ import os
 import re
 import sys
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import quote
 
 # As wheelgap's own text output shows each status (check.CELL; a test keeps the two in step).
@@ -284,12 +284,34 @@ def prompt_how(fix: object) -> str | None:
         return None
     # Paths/specifiers are untrusted. Keep the copyable prompt conservative rather than repeat arbitrary
     # shell syntax, links or multiline instructions, even though the HTML itself is escaped.
+    workspace = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
+    normalised = []
     for piece in parts:
-        if piece.get("code") is True and not re.fullmatch(r"[A-Za-z0-9_./ ,=<>!~+:-]+", piece["text"]):
-            return None
+        text = piece["text"]
+        if piece.get("code") is True:
+            # Native Windows paths in fix advice need to be portable to the agent's checkout.
+            # Only normalise standalone paths, never shell commands containing backslashes.
+            if "\\" in text:
+                if not re.fullmatch(r"[A-Za-z0-9_.:\\/-]+", text):
+                    return None
+                path = PureWindowsPath(text)
+                if ".." in path.parts or (path.anchor and not path.is_absolute()):
+                    return None
+                if path.is_absolute():
+                    try:
+                        path = path.relative_to(PureWindowsPath(workspace))
+                    except ValueError:
+                        return None
+                text = path.as_posix()
+            if not re.fullmatch(r"[A-Za-z0-9_./ ,=<>!~+:-]+", text):
+                return None
+        normalised.append(text)
+    how = "".join(normalised)
     if "://" in how or "vendor " in how:
         return None
-    workspace = os.environ.get("GITHUB_WORKSPACE", "").rstrip("/")
+    if how.startswith("In .,"):
+        how = "In the project folder," + how[len("In .,") :]
+    workspace = workspace.rstrip("/")
     if workspace:
         how = how.replace(workspace + "/", "")
         how = how.replace(f"In {workspace},", "In the project folder,")
