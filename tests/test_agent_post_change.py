@@ -283,7 +283,8 @@ def test_fix_timeout_preserves_confirmed_gap(hook, repo, monkeypatch):
 
     monkeypatch.setattr(hook.shared, "query", query)
     lines = hook.check(event(repo))
-    assert len(lines) == 2 and "upgrade" not in lines[1]
+    assert len(lines) == 3 and "upgrade" not in lines[1]
+    assert lines[-1] == hook.shared.TIMED_OUT
 
 
 @needs_git
@@ -296,7 +297,7 @@ def test_first_timeout_does_not_cache_or_block(hook, repo, monkeypatch, capsys):
     monkeypatch.setattr(hook.shared, "query", fail)
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event(repo))))
     assert hook.main() == 0
-    assert capsys.readouterr().out == ""
+    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"] == hook.shared.TIMED_OUT
     monkeypatch.setattr(hook.shared, "query", lambda *args: report())
     assert hook.check(event(repo))
 
@@ -321,4 +322,62 @@ def test_post_hook_registered_and_pre_hook_preserved():
     entry = data["PostToolUse"][0]
     assert entry["matcher"] == "Edit|Write|Bash"
     assert entry["hooks"][0]["command"].endswith('/hooks/post_change.py" || true')
-    assert entry["hooks"][0]["timeout"] == 5
+    assert entry["hooks"][0]["timeout"] == 25
+
+
+@needs_git
+@pytest.mark.parametrize("name", ["requirements.txt", "requirements-dev.txt", "requirements/dev.txt"])
+def test_tracked_requirements_are_compared(hook, repo, monkeypatch, fake_pypi, capsys, name):
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "pyyaml",
+        {
+            "6.0.3": ["pyyaml-6.0.3.tar.gz"],
+            "6.0.4": ["pyyaml-6.0.4-cp315-cp315-manylinux_2_17_x86_64.whl"],
+        },
+    )
+    (repo / "uv.lock").unlink()
+    (repo / name).parent.mkdir(exist_ok=True)
+    write(repo, name, "pyyaml==6.0.4\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-qm", "requirements baseline")
+    write(repo, name, "pyyaml==6.0.3\n")
+    monkeypatch.chdir(repo)
+
+    def query(args, cwd, deadline):
+        assert cwd == repo and Path(args[1]).read_text() == "pyyaml==6.0.4\n"
+        assert args[2] == name
+        assert diff_main(args[1:]) == 1
+        return json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(hook.shared, "query", query)
+    assert "upgrade to 6.0.4" in hook.check(event(repo, "Edit", name))[1]
+    assert hook.check(event(repo)) == []
+
+
+@needs_git
+def test_new_staged_and_untracked_requirements_are_skipped(hook, repo, queries):
+    write(repo, "requirements.txt", "pyyaml==6.0.3\n")
+    assert hook.check(event(repo, "Write", "requirements.txt")) == []
+    run_git(repo, "add", "requirements.txt")
+    assert hook.check(event(repo, "Write", "requirements.txt")) == []
+    assert not queries
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "--index-url https://private.example/simple\nprivate==1.0\n",
+        "-r private.txt\n",
+        "name @ https://private.example/file.whl\n",
+        "name>=1.0\n",
+    ],
+)
+def test_ambiguous_requirements_are_skipped(hook, data):
+    assert not hook.public_input("requirements.txt", data.encode())
+
+
+def test_shared_refusals_and_budget(hook):
+    assert hook.shared.TIME_LIMIT == 20
+    assert not hook.shared.safe_config({"tool": {"wheelgap": {"notes": True}}}, {})
+    assert not hook.shared.safe_config({}, {"index": [{"url": "https://private.example/simple"}]})

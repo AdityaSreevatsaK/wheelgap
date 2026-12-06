@@ -113,19 +113,20 @@ runs through Claude Code's normal permission checks: the hook never changes the 
 
 ## Check after changing dependencies
 
-The plugin's non-blocking `PostToolUse` hook checks changes to a Git project's root `uv.lock`,
-`pyproject.toml`, `.python-version`, `uv.toml` or `Dockerfile` after Edit, Write and Bash. It compares
-with the committed lockfile at HEAD, not necessarily the previous tool call. It uses explicit project
-targets or `--suggest-targets` and preserves the diff's old/new Python or Docker image comparison when
-applicable. Only new or worsened wheel gaps are reported, with official upgrade advice when available.
-Unchanged input fingerprints and already-reported gap cells are cached per project/session in
+The plugin's non-blocking `PostToolUse` hook checks tracked lockfiles and pinned requirements after Edit,
+Write and Bash, and watches project configuration, `.python-version` and the root Dockerfile. It compares
+with the committed input at HEAD, read into a temporary directory, not necessarily the previous tool call.
+Explicit project targets or `--suggest-targets` are used; old/new Python or Docker image comparisons are
+preserved when applicable. New or worsened gaps are reported with official upgrade advice when available.
+Unchanged input fingerprints and reported gap cells are cached per project/session in
 `~/.cache/wheelgap/post-tool-use/`; no project files are changed by the hook.
 
-The check shares a three-second budget for Git, target discovery, comparison and optional fix lookups.
-It is silent on unrelated edits, missing Git/HEAD/lockfiles, unsupported or ambiguous inputs, unsafe paths,
-known alternate indexes and failed checks. The initial supported input is a root `uv.lock` with public PyPI
-registry sources; requirements-only projects and nested workspaces are skipped. Cold `uvx` startup or network
-lookups can exceed the budget; silence is not a compatibility guarantee. It never blocks or applies a fix.
+Both hooks share the same configuration and private-index refusals, `uvx --no-config wheelgap@latest`
+runner and 20-second time budget. Timeouts and incomplete checks use the same advisory messages.
+The post-change hook skips new/untracked files, missing Git/HEAD, nested projects, ambiguous sources,
+unsupported input formats and requirements with includes, alternate indexes or non-exact pins.
+Supported inputs are root uv.lock, pylock.toml (including named pylocks), poetry.lock, pdm.lock, Pipfile.lock
+and pinned requirements files at the root or in requirements/. No guessed targets, no automatic fixes.
 Set `WHEELGAP_POST_TOOL_USE=0` in the hook environment to opt out. The pre-install hook is unaffected.
 
 ## A Cursor rule

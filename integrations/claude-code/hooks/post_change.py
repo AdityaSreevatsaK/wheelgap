@@ -12,10 +12,14 @@ import tempfile
 import time
 from pathlib import Path
 
-import pre_install as shared
+import hook_common as shared
 
-TIME_LIMIT = 3
-WATCHED = ("uv.lock", "pyproject.toml", ".python-version", "uv.toml", "Dockerfile")
+TIME_LIMIT = shared.TIME_LIMIT
+CONFIG_FILES = ("pyproject.toml", ".python-version", "uv.toml", "Dockerfile", "pdm.toml", "poetry.toml", "Pipfile")
+LOCKFILES = ("uv.lock", "pylock.toml", "poetry.lock", "pdm.lock", "Pipfile.lock", "requirements.lock")
+REQUIREMENTS = re.compile(r"requirements[A-Za-z0-9_.-]*\.(?:txt|in|lock)")
+SAFE_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+MAX_INPUTS = 32
 MAX_FILE = 4 * 1024 * 1024
 MAX_STATE = 64 * 1024
 GAPS = {"source", "missing"}
@@ -34,25 +38,55 @@ def git(root: Path, deadline: float, *args: str, optional: bool = False) -> byte
     return done.stdout
 
 
-def old_files(root: Path, head: str, deadline: float) -> dict[str, bytes | None]:
-    """Read only regular, size-bounded blobs tracked at the immutable baseline."""
-    listing = git(root, deadline, "ls-tree", "-l", "-z", head, "--", *WATCHED)
-    result: dict[str, bytes | None] = dict.fromkeys(WATCHED)
+def input_name(name: str) -> bool:
+    path = Path(name)
+    if not SAFE_PATH.fullmatch(name) or ".." in path.parts:
+        return False
+    if len(path.parts) == 1:
+        return name in LOCKFILES or bool(REQUIREMENTS.fullmatch(name)) or (
+            name.startswith("pylock.") and name.endswith(".toml")
+        )
+    return (
+        len(path.parts) == 2
+        and path.parts[0] == "requirements"
+        and path.suffix in (".txt", ".in", ".lock")
+        and not path.stem.lower().startswith(("constraint", "readme", "license", "licence", "notice"))
+    )
+
+
+def tracked_inputs(root: Path, deadline: float) -> list[str]:
+    raw = git(
+        root, deadline, "ls-files", "-z", "--", *LOCKFILES, ":(glob)requirements*.txt",
+        ":(glob)requirements*.in", ":(glob)requirements*.lock", ":(glob)pylock.*.toml",
+        ":(glob)requirements/*.txt", ":(glob)requirements/*.in", ":(glob)requirements/*.lock",
+    )
+    names = sorted({name for name in raw.decode("utf-8").split("\0") if input_name(name)})
+    if len(names) > MAX_INPUTS:
+        raise ValueError("too many inputs")
+    return names
+
+
+def old_files(root: Path, head: str, names: list[str], deadline: float) -> dict[str, bytes | None]:
+    """Read size-bounded tracked regular files with git show against the checked HEAD."""
+    listing = git(root, deadline, "ls-tree", "-r", "-l", "-z", head, "--", *names)
+    result: dict[str, bytes | None] = dict.fromkeys(names)
     for entry in listing.split(b"\0"):
         if not entry:
             continue
         metadata, raw_name = entry.split(b"\t", 1)
-        mode, kind, oid, size = metadata.split()
+        mode, kind, _, size = metadata.split()
         name = raw_name.decode("utf-8")
         if name not in result or mode not in (b"100644", b"100755") or kind != b"blob" or int(size) > MAX_FILE:
             raise ValueError("unsupported baseline input")
-        result[name] = git(root, deadline, "cat-file", "blob", oid.decode("ascii"))
+        result[name] = git(root, deadline, "show", f"{head}:{name}")
     return result
 
 
 def current_file(root: Path, name: str) -> bytes | None:
     path = root / name
-    if path.is_symlink() or path.resolve().parent != root:
+    if any(part.is_symlink() for part in (path, *path.parents) if part != root and part.is_relative_to(root)):
+        raise ValueError("symlink input")
+    if not path.resolve().is_relative_to(root):
         raise ValueError("outside project")
     if not path.exists():
         return None
@@ -69,47 +103,74 @@ def toml(data: bytes | None) -> dict:
     return shared.tomllib.loads(data.decode("utf-8-sig")) if data is not None else {}
 
 
-def public_lock(data: bytes | None) -> bool:
-    """Only known PyPI registry entries and the virtual/editable project itself.
+def public_url(value: object) -> bool:
+    return isinstance(value, str) and value.rstrip("/") == PYPI
 
-    A private or ambiguous source on either side must not trigger index lookups.
-    """
-    packages = toml(data).get("package")
+
+def public_input(name: str, data: bytes | None) -> bool:
+    """Conservative input screening before diff can make any index lookup."""
+    if data is None:
+        return False
+    if REQUIREMENTS.fullmatch(Path(name).name) or name.startswith("requirements/"):
+        # Includes, constraints, arbitrary URLs, options and unpinned ranges need more context.
+        lines = [line.split("#", 1)[0].strip() for line in data.decode("utf-8-sig").splitlines()]
+        return any(lines) and all(
+            not line or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9][A-Za-z0-9._+!-]*", line)
+            for line in lines
+        )
+    if name == "Pipfile.lock":
+        lock = shared.table(json.loads(data))
+        sources = shared.table(lock.get("_meta", {})).get("sources", [])
+        if not sources or not all(public_url(source.get("url")) for source in sources):
+            return False
+        indexes = {source["name"] for source in sources}
+        return all(
+            not any(key in package for key in ("git", "hg", "svn", "bzr", "path", "file", "editable"))
+            and ("index" not in package or package["index"] in indexes)
+            for section, packages in lock.items()
+            if section != "_meta"
+            for package in shared.table(packages).values()
+        )
+    lock = toml(data)
+    packages = lock.get("packages" if name.startswith("pylock.") else "package")
     if not isinstance(packages, list) or not packages:
         return False
     for package in packages:
-        source = shared.table(package).get("source")
-        if source in ({"virtual": "."}, {"editable": "."}):
-            continue
-        if not isinstance(source, dict) or set(source) != {"registry"}:
+        package = shared.table(package)
+        source = package.get("source")
+        if name == "uv.lock":
+            if source in ({"virtual": "."}, {"editable": "."}):
+                continue
+            if not isinstance(source, dict) or set(source) != {"registry"} or not public_url(source["registry"]):
+                return False
+        elif name.startswith("pylock."):
+            if not public_url(package.get("index")) or any(key in package for key in ("vcs", "directory", "archive")):
+                return False
+        elif name == "poetry.lock":
+            if source is not None and (
+                not isinstance(source, dict) or source.get("type") != "legacy" or not public_url(source.get("url"))
+            ):
+                return False
+        elif name == "pdm.lock":
+            if any(key in package for key in ("git", "hg", "svn", "bzr", "path", "url", "file", "source", "index")):
+                return False
+        else:
             return False
-        if not isinstance(source["registry"], str) or source["registry"].rstrip("/") != PYPI:
-            return False
-    return True
-
-
-def safe_config(pyproject: bytes | None, uv: bytes | None) -> bool:
-    tools = shared.table(toml(pyproject).get("tool", {}))
-    if shared.index_settings(toml(uv)):
-        return False
-    if any(shared.index_settings(shared.table(tools.get(name, {}))) for name in ("uv", "poetry", "pdm")):
-        return False
-    settings = shared.table(tools.get("wheelgap", {}))
-    return not any(
-        key in settings
-        for key in (
-            "index-url",
-            "offline",
-            "online",
-            "no-cache",
-            "pyodide-lock",
-            "notes",
-            "conda-forge",
-            "piwheels",
-            "build-info",
-            "fix",
-        )
+    # Refuse any alternate URL embedded in the supported lock formats. The CLI's
+    # own per-package provenance checks still govern fix advice.
+    return all(
+        url.startswith(("https://pypi.org/", "https://files.pythonhosted.org/"))
+        for url in re.findall(r"https?://[^\s\"'<>]+", data.decode("utf-8-sig"))
     )
+
+
+def safe_side(files: dict[str, bytes | None]) -> bool:
+    if not shared.safe_config(toml(files["pyproject.toml"]), toml(files["uv.toml"])):
+        return False
+    if any(shared.index_settings(toml(files[name])) for name in ("pdm.toml", "poetry.toml")):
+        return False
+    pipfile = toml(files["Pipfile"])
+    return all(public_url(source.get("url")) for source in pipfile.get("source", []))
 
 
 def state_path(root: Path, session: str) -> Path:
@@ -295,52 +356,102 @@ def check(event: dict) -> list[str]:
     directory = Path(cwd).resolve()
     if tool in ("Edit", "Write"):
         path = shared.table(event.get("tool_input", {})).get("file_path")
-        if not isinstance(path, str) or Path(path).name not in WATCHED:
+        if not isinstance(path, str):
+            return []
+        candidate = Path(path)
+        if candidate.name not in CONFIG_FILES and not (
+            input_name(candidate.name) or input_name("requirements/" + candidate.name)
+        ):
             return []
         edited = (directory / path).resolve()
         if not edited.is_relative_to(directory):
             return []
-        directory = edited.parent
+        directory = edited.parent.parent if edited.parent.name == "requirements" else edited.parent
     found = shared.project(directory)
     if found is None:
         return []
     root, config = found
-    # Initial scope: one root uv.lock, not an arbitrary workspace or a requirements-only project.
-    if not (root / "uv.lock").is_file() or git(root, deadline, "rev-parse", "--show-prefix").strip():
+    prefix = git(root, deadline, "rev-parse", "--show-prefix", optional=True)
+    if prefix is None or prefix.strip():
+        return []  # nested projects need their own baseline, not the repository root's
+    if tool in ("Edit", "Write") and not edited.is_relative_to(root):
         return []
-    if tool in ("Edit", "Write") and edited.parent != root:
+    raw_head = git(root, deadline, "rev-parse", "--verify", "HEAD", optional=True)
+    if raw_head is None:
         return []
-    head = git(root, deadline, "rev-parse", "--verify", "HEAD").decode().strip()
+    head = raw_head.decode().strip()
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
         return []
-    new = {name: current_file(root, name) for name in WATCHED}
+    inputs = tracked_inputs(root, deadline)
+    if not inputs:
+        return []
+    names = [*CONFIG_FILES, *inputs]
+    new = {name: current_file(root, name) for name in names}
     path = state_path(root, session)
     mark = fingerprint(head, new)
     previous = load_state(path)
     if previous.get("fingerprint") == mark:
         return []
-    old = old_files(root, head, deadline)
+    old = old_files(root, head, names, deadline)
     if old == new:
         save_state(path, {"head": head, "fingerprint": mark, "gaps": []})
         return []
-    if not public_lock(old["uv.lock"]) or not public_lock(new["uv.lock"]):
+    if not safe_side(old) or not safe_side(new):
         return []
-    if not safe_config(old["pyproject.toml"], old["uv.toml"]) or not safe_config(new["pyproject.toml"], new["uv.toml"]):
+    config_changed = any(old[name] != new[name] for name in CONFIG_FILES)
+    candidates = [
+        name for name in inputs
+        if (config_changed or old[name] != new[name]) and old[name] is not None and new[name] is not None
+    ]
+    if not candidates or any(not public_input(name, old[name]) or not public_input(name, new[name]) for name in candidates):
         return []
     options = target_options(root, config, old, new, deadline)
     if options is None:
         return []
-    args = ["diff", f"{head}:uv.lock", "uv.lock", *options, "--json"]
-    report = shared.query(args, root, deadline)
-    if report.get("running_python"):
-        return []
-    cells = gap_cells(report)
-    if cells:
-        try:
-            enriched = gap_cells(shared.query([*args, "--fix"], root, deadline))
-            cells.update({key: enriched[key] for key in cells.keys() & enriched.keys()})
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-            pass  # a confirmed gap is still worth reporting without an upgrade hint
+    cells = {}
+    incomplete = False
+    expired = False
+    with tempfile.TemporaryDirectory(prefix="wheelgap-before-") as tmp:
+        baseline = Path(tmp)
+        # Keep the old configuration beside the old input, just as the diff CLI does
+        # for REF:PATH. Do not use the changed pyproject as the old side's settings.
+        for name in CONFIG_FILES:
+            if old[name] is not None:
+                (baseline / name).write_bytes(old[name])
+        if "--dockerfile" in options:
+            options += ["--old-dockerfile", str(baseline / "Dockerfile")]
+        for name in candidates:
+            # Requirements subdirectories may carry their own config; don't ignore it.
+            if "/" in name and any((root / "requirements" / config_name).exists() for config_name in CONFIG_FILES):
+                continue
+            old_path = baseline / name
+            old_path.parent.mkdir(parents=True, exist_ok=True)
+            old_path.write_bytes(old[name])
+            args = ["diff", str(old_path), name, *options, "--json"]
+            try:
+                report = shared.query(args, root, deadline)
+                if report.get("running_python"):
+                    incomplete = True
+                    continue
+                found = gap_cells(report)
+                incomplete |= bool(report.get("unchecked") or report.get("not_compared"))
+                if found:
+                    try:
+                        enriched = gap_cells(shared.query([*args, "--fix"], root, deadline))
+                        found.update({key: enriched[key] for key in found.keys() & enriched.keys()})
+                    except subprocess.TimeoutExpired:
+                        expired = True
+                        cells.update(found)
+                        break
+                    except (OSError, ValueError, KeyError, TypeError):
+                        incomplete = True
+                cells.update(found)
+            except subprocess.TimeoutExpired:
+                expired = True
+                break
+            except (OSError, ValueError, KeyError, TypeError):
+                incomplete = True
+
     # If inputs changed during the check, do not cache or describe a stale result.
     if any(current_file(root, name) != data for name, data in new.items()):
         return []
@@ -363,21 +474,25 @@ def check(event: dict) -> list[str]:
         else set()
     )
     fresh = [line for key, line in cells.items() if key not in seen]
-    incomplete = timed_out or report.get("unchecked") or report.get("not_compared")
+    timed_out |= expired
+    incomplete |= timed_out
     save_state(path, {"head": head, "fingerprint": None if incomplete else mark, "gaps": list(cells)})
-    if not fresh:
-        return []
-    return ["wheelgap: new or worsened wheel gaps compared with the checked HEAD:", *fresh[:12]] + (
-        [f"{len(fresh) - 12} more gap cells; run wheelgap diff for details."] if len(fresh) > 12 else []
-    )
+    lines = ["wheelgap: new or worsened wheel gaps compared with the checked HEAD:", *fresh[:12]] if fresh else []
+    if len(fresh) > 12:
+        lines.append(f"{len(fresh) - 12} more gap cells; run wheelgap diff for details.")
+    if incomplete:
+        lines.append(shared.TIMED_OUT if timed_out else shared.INCOMPLETE)
+    return lines
 
 
 def main() -> int:
     try:
         lines = check(shared.table(json.load(sys.stdin)))
+    except subprocess.TimeoutExpired:
+        lines = [shared.TIMED_OUT]
     except Exception:
         # This is advisory; do not expose untrusted filenames, commands or private data on failure.
-        lines = []
+        lines = [shared.INCOMPLETE]
     if lines:
         print(
             json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}})

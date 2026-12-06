@@ -10,8 +10,8 @@ The plugin also warns before straightforward dependency installs when a package 
 configured or discoverable targets. This advisory Bash hook needs Python 3.11 or later as `python3` and uv,
 shares a 20-second limit for target discovery and the wheel check, and never blocks the install.
 
-The separate post-change hook compares a root `uv.lock` with HEAD after relevant dependency edits, with a shared
-three-second budget and non-blocking gap advice. It skips ambiguous/private inputs; set `WHEELGAP_POST_TOOL_USE=0`
+The separate post-change hook compares tracked lockfiles and pinned requirements with HEAD after relevant dependency edits, with a shared
+20-second budget and non-blocking gap advice. It skips ambiguous/private inputs; set `WHEELGAP_POST_TOOL_USE=0`
 to opt out. See [agent documentation](https://wheelgap.github.io/wheelgap/agents/) for scope and limitations.
 
 ## What it runs and fetches

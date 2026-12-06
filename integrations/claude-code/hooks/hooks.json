@@ -19,7 +19,7 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/post_change.py\" || true",
-            "timeout": 5
+            "timeout": 25
           }
         ]
       }
