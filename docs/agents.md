@@ -111,6 +111,23 @@ Clean checks are silent. Target discovery and the dependency check share a 20-se
 hook reports only that it did not finish, never that the dependencies are compatible. The install still
 runs through Claude Code's normal permission checks: the hook never changes the command or blocks it.
 
+## Check after changing dependencies
+
+The plugin's non-blocking `PostToolUse` hook checks changes to a Git project's root `uv.lock`,
+`pyproject.toml`, `.python-version`, `uv.toml` or `Dockerfile` after Edit, Write and Bash. It compares
+with the committed lockfile at HEAD, not necessarily the previous tool call. It uses explicit project
+targets or `--suggest-targets` and preserves the diff's old/new Python or Docker image comparison when
+applicable. Only new or worsened wheel gaps are reported, with official upgrade advice when available.
+Unchanged input fingerprints and already-reported gap cells are cached per project/session in
+`~/.cache/wheelgap/post-tool-use/`; no project files are changed by the hook.
+
+The check shares a three-second budget for Git, target discovery, comparison and optional fix lookups.
+It is silent on unrelated edits, missing Git/HEAD/lockfiles, unsupported or ambiguous inputs, unsafe paths,
+known alternate indexes and failed checks. The initial supported input is a root `uv.lock` with public PyPI
+registry sources; requirements-only projects and nested workspaces are skipped. Cold `uvx` startup or network
+lookups can exceed the budget; silence is not a compatibility guarantee. It never blocks or applies a fix.
+Set `WHEELGAP_POST_TOOL_USE=0` in the hook environment to opt out. The pre-install hook is unaffected.
+
 ## A Cursor rule
 
 For a Cursor project rule instead, copy
