@@ -141,8 +141,16 @@ def safe_config(config: dict, uv: dict) -> bool:
     return not any(
         settings.get(key)
         for key in (
-            "index-url", "offline", "no-cache", "online", "pyodide-lock",
-            "notes", "conda-forge", "piwheels", "fix", "build-info",
+            "index-url",
+            "offline",
+            "no-cache",
+            "online",
+            "pyodide-lock",
+            "notes",
+            "conda-forge",
+            "piwheels",
+            "fix",
+            "build-info",
         )
     )
 

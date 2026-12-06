@@ -25,7 +25,6 @@ finally:
     sys.path.pop(0)
 
 
-
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
@@ -365,7 +364,10 @@ def test_a_name_that_is_also_a_path_is_left_out(monkeypatch, local_project, fold
 @pytest.mark.parametrize("key", ["macos", "ios"])
 def test_a_major_only_apple_version_is_read(key):
     # wheelgap takes `--macos 14`; the hook mustn't turn itself off for it.
-    assert hook.shared.target_args({"python": ["3.14"], "targets": ["macos-arm64"], key: "14"})[-2:] == [f"--{key}", "14"]
+    assert hook.shared.target_args({"python": ["3.14"], "targets": ["macos-arm64"], key: "14"})[-2:] == [
+        f"--{key}",
+        "14",
+    ]
 
 
 def test_hook_registration():

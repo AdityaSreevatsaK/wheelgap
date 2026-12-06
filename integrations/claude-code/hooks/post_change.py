@@ -43,8 +43,10 @@ def input_name(name: str) -> bool:
     if not SAFE_PATH.fullmatch(name) or ".." in path.parts:
         return False
     if len(path.parts) == 1:
-        return name in LOCKFILES or bool(REQUIREMENTS.fullmatch(name)) or (
-            name.startswith("pylock.") and name.endswith(".toml")
+        return (
+            name in LOCKFILES
+            or bool(REQUIREMENTS.fullmatch(name))
+            or (name.startswith("pylock.") and name.endswith(".toml"))
         )
     return (
         len(path.parts) == 2
@@ -56,9 +58,19 @@ def input_name(name: str) -> bool:
 
 def tracked_inputs(root: Path, deadline: float) -> list[str]:
     raw = git(
-        root, deadline, "ls-files", "-z", "--", *LOCKFILES, ":(glob)requirements*.txt",
-        ":(glob)requirements*.in", ":(glob)requirements*.lock", ":(glob)pylock.*.toml",
-        ":(glob)requirements/*.txt", ":(glob)requirements/*.in", ":(glob)requirements/*.lock",
+        root,
+        deadline,
+        "ls-files",
+        "-z",
+        "--",
+        *LOCKFILES,
+        ":(glob)requirements*.txt",
+        ":(glob)requirements*.in",
+        ":(glob)requirements*.lock",
+        ":(glob)pylock.*.toml",
+        ":(glob)requirements/*.txt",
+        ":(glob)requirements/*.in",
+        ":(glob)requirements/*.lock",
     )
     names = sorted({name for name in raw.decode("utf-8").split("\0") if input_name(name)})
     if len(names) > MAX_INPUTS:
@@ -400,10 +412,13 @@ def check(event: dict) -> list[str]:
         return []
     config_changed = any(old[name] != new[name] for name in CONFIG_FILES)
     candidates = [
-        name for name in inputs
+        name
+        for name in inputs
         if (config_changed or old[name] != new[name]) and old[name] is not None and new[name] is not None
     ]
-    if not candidates or any(not public_input(name, old[name]) or not public_input(name, new[name]) for name in candidates):
+    if not candidates or any(
+        not public_input(name, old[name]) or not public_input(name, new[name]) for name in candidates
+    ):
         return []
     options = target_options(root, config, old, new, deadline)
     if options is None:

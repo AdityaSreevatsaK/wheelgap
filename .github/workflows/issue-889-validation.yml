@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a6b0e637823b6fb7b5e198e34d5d37178144b785
+          ref: 531dd376531441baf464c54b114cdc16281f9d78
           persist-credentials: false
           fetch-depth: 2
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
@@ -33,7 +33,7 @@ jobs:
       - name: Verify candidate
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "a6b0e637823b6fb7b5e198e34d5d37178144b785"
+          test "$(git rev-parse HEAD)" = "531dd376531441baf464c54b114cdc16281f9d78"
           test "$(git rev-parse HEAD^)" = "67d400249a583f7b53fb2d4c4fdd60e0ae0f6c94"
       - name: Focused offline tests
         run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_agent_pre_install.py tests/test_agent_post_change.py
@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a6b0e637823b6fb7b5e198e34d5d37178144b785
+          ref: 531dd376531441baf464c54b114cdc16281f9d78
           persist-credentials: false
           fetch-depth: 2
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
@@ -72,5 +72,5 @@ jobs:
           uv run --group dev pytest -q tests/test_agent_post_change.py -k test_post_hook_registered_and_pre_hook_preserved
           code=$?
           set -e
-          git checkout "a6b0e637823b6fb7b5e198e34d5d37178144b785" -- integrations/claude-code/hooks/hooks.json
+          git checkout "531dd376531441baf464c54b114cdc16281f9d78" -- integrations/claude-code/hooks/hooks.json
           test "$code" = 1
