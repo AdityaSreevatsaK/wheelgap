@@ -111,6 +111,24 @@ Clean checks are silent. Target discovery and the dependency check share a 20-se
 hook reports only that it did not finish, never that the dependencies are compatible. The install still
 runs through Claude Code's normal permission checks: the hook never changes the command or blocks it.
 
+## Check after changing dependencies
+
+The plugin's non-blocking `PostToolUse` hook checks tracked lockfiles and pinned requirements after Edit,
+Write and Bash, and watches project configuration, `.python-version` and the root Dockerfile. It compares
+with the committed input at HEAD, read into a temporary directory, not necessarily the previous tool call.
+Explicit project targets or `--suggest-targets` are used; old/new Python or Docker image comparisons are
+preserved when applicable. New or worsened gaps are reported with official upgrade advice when available.
+Unchanged input fingerprints and reported gap cells are cached per project/session in
+`~/.cache/wheelgap/post-tool-use/`; no project files are changed by the hook.
+
+Both hooks share the same configuration and private-index refusals, `uvx --no-config wheelgap@latest`
+runner and 20-second time budget. Timeouts and incomplete checks use the same advisory messages.
+The post-change hook skips new/untracked files, missing Git/HEAD, nested projects, ambiguous sources,
+unsupported input formats and requirements with includes, alternate indexes or non-exact pins.
+Supported inputs are root uv.lock, pylock.toml (including named pylocks), poetry.lock, pdm.lock, Pipfile.lock
+and pinned requirements files at the root or in requirements/. No guessed targets, no automatic fixes.
+Set `WHEELGAP_POST_TOOL_USE=0` in the hook environment to opt out. The pre-install hook is unaffected.
+
 ## A Cursor rule
 
 For a Cursor project rule instead, copy

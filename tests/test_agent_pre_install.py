@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,11 @@ SPEC = importlib.util.spec_from_file_location(
 )
 assert SPEC and SPEC.loader
 hook = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(hook)
+sys.path.insert(0, str(ROOT / "integrations/claude-code/hooks"))
+try:
+    SPEC.loader.exec_module(hook)
+finally:
+    sys.path.pop(0)
 
 
 @pytest.mark.parametrize(
@@ -105,8 +110,8 @@ def report(status="source"):
 
 @pytest.fixture
 def local_project(monkeypatch, tmp_path):
-    monkeypatch.setattr(hook, "custom_index", lambda: False)
-    monkeypatch.setattr(hook, "external_config", lambda root: False)
+    monkeypatch.setattr(hook.shared, "custom_index", lambda: False)
+    monkeypatch.setattr(hook.shared, "external_config", lambda root: False)
     return tmp_path
 
 
@@ -127,7 +132,7 @@ def test_cd_uses_the_target_project_and_directory(monkeypatch, local_project, co
         '[tool.wheelgap]\npython=["3.15"]\ntargets=["linux-aarch64"]\n', encoding="utf-8"
     )
     calls = []
-    monkeypatch.setattr(hook, "query", lambda args, cwd, deadline: calls.append((args, cwd)) or report())
+    monkeypatch.setattr(hook.shared, "query", lambda args, cwd, deadline: calls.append((args, cwd)) or report())
     data = event(local_project)
     data["tool_input"]["command"] = command
     assert hook.check(data)
@@ -145,7 +150,7 @@ def test_cd_uses_the_subfolder_with_inherited_targets(monkeypatch, local_project
     backend.mkdir()
     (backend / "docker").mkdir()
     calls = []
-    monkeypatch.setattr(hook, "query", lambda args, cwd, deadline: calls.append((args, cwd)) or report())
+    monkeypatch.setattr(hook.shared, "query", lambda args, cwd, deadline: calls.append((args, cwd)) or report())
     data = event(local_project)
     data["tool_input"]["command"] = "cd backend && pip install -q docker pydantic-core"
     assert hook.check(data)
@@ -173,7 +178,7 @@ def test_skip_unsafe_cd(monkeypatch, local_project, command):
     monkeypatch.delenv("CDPATH", raising=False)
     (local_project / ".git").mkdir()
     (local_project / "backend").mkdir()
-    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up names"))
+    monkeypatch.setattr(hook.shared, "query", lambda *args: pytest.fail("must not look up names"))
     data = event(local_project)
     data["tool_input"]["command"] = command
     assert hook.check(data) == []
@@ -190,7 +195,7 @@ def test_cd_skips_symlink_outside_project(monkeypatch, local_project, tmp_path):
         (root / "backend").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("directory symlinks unavailable")
-    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up names"))
+    monkeypatch.setattr(hook.shared, "query", lambda *args: pytest.fail("must not look up names"))
     data = event(root)
     data["tool_input"]["command"] = "cd backend && uv add a"
     assert hook.check(data) == []
@@ -202,7 +207,7 @@ def test_cd_skips_private_subproject(monkeypatch, local_project):
     backend = local_project / "backend"
     backend.mkdir()
     (backend / "pyproject.toml").write_text('[tool.uv]\nindex-url="https://private.example/simple"\n', encoding="utf-8")
-    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up private names"))
+    monkeypatch.setattr(hook.shared, "query", lambda *args: pytest.fail("must not look up private names"))
     data = event(local_project)
     data["tool_input"]["command"] = "cd backend && uv add --dev a"
     assert hook.check(data) == []
@@ -211,7 +216,7 @@ def test_cd_skips_private_subproject(monkeypatch, local_project):
 def test_cd_skips_cdpath(monkeypatch, local_project):
     monkeypatch.setenv("CDPATH", "/other")
     (local_project / "backend").mkdir()
-    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up names"))
+    monkeypatch.setattr(hook.shared, "query", lambda *args: pytest.fail("must not look up names"))
     data = event(local_project)
     data["tool_input"]["command"] = "cd backend && uv add a"
     assert hook.check(data) == []
@@ -227,7 +232,7 @@ def test_configured_targets_and_warning(monkeypatch, local_project):
         calls.append((args, cwd, deadline))
         return report()
 
-    monkeypatch.setattr(hook, "query", query)
+    monkeypatch.setattr(hook.shared, "query", query)
     assert hook.check(event(local_project)) == [
         "pydantic-core 2.41.5: no wheel for Python 3.15 on linux-aarch64; 2.48.0 has one"
     ]
@@ -261,7 +266,7 @@ def test_discovery_uses_same_deadline(monkeypatch, local_project):
             return {"config": {"python": ["3.15"], "targets": ["linux-aarch64"]}, "unreadable": []}
         return report()
 
-    monkeypatch.setattr(hook, "query", query)
+    monkeypatch.setattr(hook.shared, "query", query)
     assert hook.check(event(local_project))
     assert calls[0][0] == ["--suggest-targets", str(local_project), "--json"]
     assert calls[0][1] == calls[1][1]
@@ -276,7 +281,7 @@ def test_no_guess_when_targets_missing(monkeypatch, local_project, discovery):
         calls.append(args)
         return discovery
 
-    monkeypatch.setattr(hook, "query", query)
+    monkeypatch.setattr(hook.shared, "query", query)
     assert hook.check(event(local_project)) == []
     assert len(calls) == 1
 
@@ -289,7 +294,7 @@ def test_skip_private_project(monkeypatch, local_project):
     def fail(*args):
         pytest.fail("must not look up private names")
 
-    monkeypatch.setattr(hook, "query", fail)
+    monkeypatch.setattr(hook.shared, "query", fail)
     assert hook.check(event(local_project)) == []
 
 
@@ -297,11 +302,11 @@ def test_timeout_is_advisory(monkeypatch, capsys, local_project):
     def timeout(*args):
         raise subprocess.TimeoutExpired("uvx", 20)
 
-    monkeypatch.setattr(hook, "query", timeout)
+    monkeypatch.setattr(hook.shared, "query", timeout)
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event(local_project))))
     assert hook.main() == 0
     assert json.loads(capsys.readouterr().out) == {
-        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hook.TIMED_OUT}
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hook.shared.TIMED_OUT}
     }
 
 
@@ -316,7 +321,7 @@ def test_runner_has_timeout_and_no_shell(monkeypatch, local_project):
 
     monkeypatch.setattr(hook.subprocess, "run", run)
     monkeypatch.setattr(hook.time, "monotonic", lambda: 10)
-    assert hook.query(["--suggest-targets", ".", "--json"], local_project, 30) == {"config": {}}
+    assert hook.shared.query(["--suggest-targets", ".", "--json"], local_project, 30) == {"config": {}}
 
 
 def test_multi_target_warning_is_one_line_per_package():
@@ -331,9 +336,9 @@ def test_multi_target_warning_is_one_line_per_package():
 
 def test_old_python_says_the_check_was_skipped(monkeypatch, local_project):
     # The stock macOS python3 is 3.9, which has no tomllib: say so on an install, and stay quiet otherwise.
-    monkeypatch.setattr(hook, "tomllib", None)
-    monkeypatch.setattr(hook, "query", lambda *a: pytest.fail("no lookup without tomllib"))
-    assert hook.check(event(local_project)) == [hook.OLD_PYTHON]
+    monkeypatch.setattr(hook.shared, "tomllib", None)
+    monkeypatch.setattr(hook.shared, "query", lambda *a: pytest.fail("no lookup without tomllib"))
+    assert hook.check(event(local_project)) == [hook.shared.OLD_PYTHON]
     quiet = {"tool_name": "Bash", "cwd": str(local_project), "tool_input": {"command": "ls"}}
     assert hook.check(quiet) == []
 
@@ -348,7 +353,7 @@ def test_a_name_that_is_also_a_path_is_left_out(monkeypatch, local_project, fold
     cwd.mkdir(exist_ok=True)
     (cwd / "docker").mkdir()
     calls = []
-    monkeypatch.setattr(hook, "query", lambda args, cwd, deadline: calls.append(args) or report())
+    monkeypatch.setattr(hook.shared, "query", lambda args, cwd, deadline: calls.append(args) or report())
     only = {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": "pip install docker"}}
     assert hook.check(only) == [] and calls == []
     both = {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": "pip install docker pydantic-core"}}
@@ -359,7 +364,10 @@ def test_a_name_that_is_also_a_path_is_left_out(monkeypatch, local_project, fold
 @pytest.mark.parametrize("key", ["macos", "ios"])
 def test_a_major_only_apple_version_is_read(key):
     # wheelgap takes `--macos 14`; the hook mustn't turn itself off for it.
-    assert hook.target_args({"python": ["3.14"], "targets": ["macos-arm64"], key: "14"})[-2:] == [f"--{key}", "14"]
+    assert hook.shared.target_args({"python": ["3.14"], "targets": ["macos-arm64"], key: "14"})[-2:] == [
+        f"--{key}",
+        "14",
+    ]
 
 
 def test_hook_registration():
@@ -368,7 +376,7 @@ def test_hook_registration():
     assert entry["matcher"] == "Bash"
     # `|| true`: a missing python3 (Windows without one on PATH) mustn't report a hook error on every command.
     assert entry["hooks"][0]["command"].endswith('/hooks/pre_install.py" || true')
-    assert entry["hooks"][0]["timeout"] >= hook.TIME_LIMIT
+    assert entry["hooks"][0]["timeout"] >= hook.shared.TIME_LIMIT
 
 
 @pytest.mark.parametrize(
@@ -385,16 +393,16 @@ def test_hook_registration():
 def test_installer_configuration(name, content, expected, tmp_path):
     path = tmp_path / name
     path.write_text(content, encoding="utf-8")
-    assert hook.configured_index(path) is expected
+    assert hook.shared.configured_index(path) is expected
 
 
 def test_external_index_skips_lookup(monkeypatch, local_project):
-    monkeypatch.setattr(hook, "external_config", lambda root: True)
+    monkeypatch.setattr(hook.shared, "external_config", lambda root: True)
 
     def fail(*args):
         pytest.fail("must not look up private names")
 
-    monkeypatch.setattr(hook, "query", fail)
+    monkeypatch.setattr(hook.shared, "query", fail)
     assert hook.check(event(local_project)) == []
 
 
