@@ -5028,6 +5028,11 @@ def _dockerfile_requirements(
     def copied_requirements(file: str, option: str, uv: bool, install: _Install) -> Path:
         """The file in the build context that `-r FILE` or `-c FILE` on the RUN at `number` reads in the image, for
         pip or (`uv`) for uv pip."""
+        if "://" in file:  # a URL is fetched, not copied: refused here, and redacted like any quoted text (#952)
+            raise DockerfileError(
+                f"line {number}: {option} {file} is a URL, which --dockerfile-inputs doesn't read: a requirements "
+                "file is read from the build context"
+            )
         if file.startswith("/"):
             target = posixpath.normpath(file)
         elif install.cwd is None:

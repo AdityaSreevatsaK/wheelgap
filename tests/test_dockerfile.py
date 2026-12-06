@@ -7639,6 +7639,26 @@ def test_dockerfile_messages_never_echo_a_credential(tmp_path, run, secret):
 
 
 @pytest.mark.parametrize(
+    "run",
+    [
+        "RUN pip install -r https://u:sekret@example.com/r.txt",
+        "RUN pip install -r requirements.txt -c https://u:sekret@example.com/c.txt",
+    ],
+)
+def test_dockerfile_inputs_refuses_a_url_in_r_or_c_redacted(tmp_path, capsys, run):
+    # A URL is not a path under WORKDIR, and no output format may show its userinfo (#952).
+    path = tmp_path / "Dockerfile"
+    path.write_text(f"FROM python:3.13-slim\nWORKDIR /app\nCOPY requirements.txt .\n{run}\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("purewheel==3.1\n", encoding="utf-8")
+    for flags in ((), ("--json",), ("--markdown",)):
+        assert main(["--dockerfile", str(path), "--dockerfile-inputs", *flags]) == 2
+        captured = capsys.readouterr()
+        assert "sekret" not in captured.out + captured.err
+        assert "/app/https" not in captured.err
+    assert "https://example.com" in captured.err
+
+
+@pytest.mark.parametrize(
     "lines",
     [
         # BuildKit expands an ENV or ARG key too (expandKvp, ArgCommand.Expand): any variable may be the one set.
