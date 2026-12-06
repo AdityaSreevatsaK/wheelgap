@@ -97,8 +97,18 @@ def safe_config(pyproject: bytes | None, uv: bytes | None) -> bool:
     settings = shared.table(tools.get("wheelgap", {}))
     return not any(
         key in settings
-        for key in ("index-url", "offline", "online", "no-cache", "pyodide-lock", "notes",
-                    "conda-forge", "piwheels", "build-info", "fix")
+        for key in (
+            "index-url",
+            "offline",
+            "online",
+            "no-cache",
+            "pyodide-lock",
+            "notes",
+            "conda-forge",
+            "piwheels",
+            "build-info",
+            "fix",
+        )
     )
 
 
@@ -191,11 +201,18 @@ def target_options(
             omit.add("-p")
         if not explicit_platforms:
             omit.add("-t")
-        args = [part for flag, value in zip(args[::2], args[1::2], strict=True) if flag not in omit for part in (flag, value)]
+        args = [
+            part
+            for flag, value in zip(args[::2], args[1::2], strict=True)
+            if flag not in omit
+            for part in (flag, value)
+        ]
         return [*args, "--dockerfile", "Dockerfile"]
 
     if old_python and new_python and old_python != new_python:
-        args = [part for flag, value in zip(args[::2], args[1::2], strict=True) if flag != "-p" for part in (flag, value)]
+        args = [
+            part for flag, value in zip(args[::2], args[1::2], strict=True) if flag != "-p" for part in (flag, value)
+        ]
     elif old[".python-version"] != new[".python-version"] and not explicit_python:
         return None  # neither a runtime default nor a one-sided guess is a baseline
     return args
@@ -207,8 +224,10 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
     for target in report["targets"]:
         python, platform = target["python"], target["platform"]
         if (
-            isinstance(python, str) and shared.PYTHON.fullmatch(python)
-            and isinstance(platform, str) and shared.PLATFORM.fullmatch(platform)
+            isinstance(python, str)
+            and shared.PYTHON.fullmatch(python)
+            and isinstance(platform, str)
+            and shared.PLATFORM.fullmatch(platform)
         ):
             targets[target["label"]] = f"Python {python} on {platform}"
     cells = {}
@@ -218,8 +237,10 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
             versions = entry["versions" if kind == "new" else "new_versions"]
             if not isinstance(name, str) or len(name) > 100 or not shared.NAME.fullmatch(name):
                 continue
-            if not isinstance(versions, list) or not versions or not all(
-                isinstance(v, str) and len(v) <= 80 and shared.VERSION.fullmatch(v) for v in versions
+            if (
+                not isinstance(versions, list)
+                or not versions
+                or not all(isinstance(v, str) and len(v) <= 80 and shared.VERSION.fullmatch(v) for v in versions)
             ):
                 continue
             version = ", ".join(versions)
@@ -235,10 +256,14 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
                 if isinstance(fix, dict):
                     upgrade = fix.get("version")
                     if (
-                        fix.get("kind") == "upgrade" and isinstance(upgrade, str)
-                        and len(upgrade) <= 80 and shared.VERSION.fullmatch(upgrade)
-                        and not fix.get("prerelease") and not fix.get("exclude_newer")
-                        and not fix.get("constraint") and not fix.get("edits")
+                        fix.get("kind") == "upgrade"
+                        and isinstance(upgrade, str)
+                        and len(upgrade) <= 80
+                        and shared.VERSION.fullmatch(upgrade)
+                        and not fix.get("prerelease")
+                        and not fix.get("exclude_newer")
+                        and not fix.get("constraint")
+                        and not fix.get("edits")
                     ):
                         line += f"; upgrade to {upgrade} (has a wheel)"
                 cells[name, version, target, status] = line
@@ -257,8 +282,14 @@ def check(event: dict) -> list[str]:
         return []
     if any(
         os.environ.get(key)
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                    "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        for key in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        )
     ):
         return []
     directory = Path(cwd).resolve()
@@ -348,7 +379,9 @@ def main() -> int:
         # This is advisory; do not expose untrusted filenames, commands or private data on failure.
         lines = []
     if lines:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}}))
+        print(
+            json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}})
+        )
     return 0
 
 

@@ -60,8 +60,14 @@ def hook(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "state_path", lambda root, session: tmp_path / f"{session}.json")
     monkeypatch.setattr(module, "TIME_LIMIT", 30)
     monkeypatch.delenv("WHEELGAP_POST_TOOL_USE", raising=False)
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
         monkeypatch.delenv(key, raising=False)
     return module
 
