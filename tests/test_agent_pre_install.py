@@ -200,9 +200,7 @@ def test_cd_skips_private_subproject(monkeypatch, local_project):
     (local_project / ".git").mkdir()
     backend = local_project / "backend"
     backend.mkdir()
-    (backend / "pyproject.toml").write_text(
-        '[tool.uv]\nindex-url="https://private.example/simple"\n', encoding="utf-8"
-    )
+    (backend / "pyproject.toml").write_text('[tool.uv]\nindex-url="https://private.example/simple"\n', encoding="utf-8")
     monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up private names"))
     data = event(local_project)
     data["tool_input"]["command"] = "cd backend && uv add --dev a"
