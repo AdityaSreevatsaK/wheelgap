@@ -1,0 +1,76 @@
+name: Validate issue 889
+on:
+  push:
+    branches: [validation/889]
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: ubuntu-latest, python: "3.14t"}
+          - {os: macos-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.14"}
+    name: Issue 889 (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 96c6f29d1ae485453d0fe8a0f9507ab6e3e83fa3
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "96c6f29d1ae485453d0fe8a0f9507ab6e3e83fa3"
+          test "$(git rev-parse HEAD^)" = "67d400249a583f7b53fb2d4c4fdd60e0ae0f6c94"
+      - name: Focused offline tests
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_agent_pre_install.py tests/test_agent_post_change.py
+      - name: Full offline regression suite
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 96c6f29d1ae485453d0fe8a0f9507ab6e3e83fa3
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Lint
+        run: uv run --group dev ruff check --output-format=concise .
+      - name: Format
+        if: always()
+        run: uv run --group dev ruff format --check --diff .
+      - name: Type checks
+        if: always()
+        run: uv run --group dev mypy
+      - name: Strict documentation build
+        if: always()
+        run: uv run --group docs mkdocs build --strict
+      - name: Negative proof with original registration
+        if: always()
+        shell: bash
+        run: |
+          git checkout "67d400249a583f7b53fb2d4c4fdd60e0ae0f6c94" -- integrations/claude-code/hooks/hooks.json
+          set +e
+          uv run --group dev pytest -q tests/test_agent_post_change.py -k test_post_hook_registered_and_pre_hook_preserved
+          code=$?
+          set -e
+          git checkout "96c6f29d1ae485453d0fe8a0f9507ab6e3e83fa3" -- integrations/claude-code/hooks/hooks.json
+          test "$code" = 1
