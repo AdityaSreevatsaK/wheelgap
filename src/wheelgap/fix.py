@@ -1304,11 +1304,27 @@ def counts(cells: list[Cell]) -> dict[str, int]:
     }
 
 
+def _once(cells: list[Cell]) -> list[Cell]:
+    """One cell per package, version, target and way out: a package that two inputs pin at the same version is
+    listed once (_by_package), so it's counted once too (#868)."""
+    seen: dict[tuple[object, ...], Cell] = {}
+    for c in cells:
+        # An upgrade is listed once per note too (_lines), and a requirements file's notes name the file.
+        notes = _notes(c, _plain) if c.kind == UPGRADE else ()
+        # The gap wheel list keeps each spelling of a name apart (each gets its own hash hint), so count them apart.
+        name = c.row.package.name if c.kind == GAP_WHEEL else c.row.package.key
+        key = (name, c.row.package.version, c.target, c.kind, c.reason, c.version, notes)
+        seen.setdefault(key, c)
+    return list(seen.values())
+
+
 def summary_line(cells: list[Cell]) -> str:
     """Only upgrades count as fixed: a gap wheel is unofficial, so it's counted on its own, and so are the gaps that
-    weren't checked for an upgrade, which aren't known to have no fix."""
+    weren't checked for an upgrade, which aren't known to have no fix. A package two inputs pin is counted once, as
+    it's listed (--json's fix_summary counts each input's entry in `packages`)."""
+    cells = _once(cells)
     n = counts(cells)
-    packages = len({id(c.row) for c in cells})
+    packages = len({(c.row.package.key, c.row.package.version) for c in cells})
     gaps = f"{n['gaps']} gap{'s' * (n['gaps'] != 1)} ({packages} package{'s' * (packages != 1)} × "
     gaps += f"{'its' if packages == 1 else 'their'} targets)"
     line = (
@@ -1332,11 +1348,15 @@ def _code(text: str) -> str:
 
 
 def _by_package(cells: list[Cell]) -> dict[tuple[str, str, str | None], list[Cell]]:
-    """Cells grouped by (name as the input writes it, pinned version, upgrade version), in order."""
-    grouped: dict[tuple[str, str, str | None], list[Cell]] = {}
+    """Cells grouped by (name as the first input writes it, pinned version, upgrade version), in order: one group for
+    a package that two inputs pin, however each spells its name (#868)."""
+    grouped: dict[tuple[str, str | None, str | None], list[Cell]] = {}
     for c in cells:
-        grouped.setdefault((c.row.package.name, c.row.package.version or "?", c.version), []).append(c)
-    return grouped
+        grouped.setdefault((c.row.package.key, c.row.package.version, c.version), []).append(c)
+    return {
+        (cs[0].row.package.name, cs[0].row.package.version or "?", version): cs
+        for (_, _, version), cs in grouped.items()
+    }
 
 
 def _labels(cells: list[Cell], multi_py: bool) -> str:
@@ -1726,7 +1746,6 @@ def _uv_blocked(source: Source, cells: list[Cell]) -> str | None:
 
 def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> _Advice:
     pins = _pins(cells)
-    options = " ".join(f"--upgrade-package {p}" for p in pins)
     label = code(source.shown)
     kind = source.kind
     names = list(dict.fromkeys(c.row.package.name for c in cells))
@@ -1887,23 +1906,12 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
                     reason="The original PDM export options and working directory are not known.",
                 )
         return _Advice(
-            [
-                f"{label} pins hashes, so instead of editing the pins to {', '.join(map(code, pins))}, regenerate it: "
-                f"{code(f'pip-compile {options}')}, or {code(f'uv pip compile {options}')} with the options you "
-                "made it with."
-            ],
+            [_requirements_line(key, [file], code) for key, file in _requirements_parts(source, cells)],
             reason="The original compiler, input and options are not known.",
         )
     if kind == "requirements":
-        # The file whose line pins it: a -r include's, not the top file's.
-        by_file: dict[str, list[Cell]] = {}
-        for c in cells:
-            by_file.setdefault(_origin_file(c.row.package.origin, source), []).append(c)
         return _Advice(
-            [
-                f"In {code(f)}, change the {_what(cs)} to {', '.join(map(code, _pins(cs)))}."
-                for f, cs in by_file.items()
-            ],
+            [_requirements_line(key, [file], code) for key, file in _requirements_parts(source, cells)],
             reason="The requirements need manual edits, not an installer command.",
         )
     if kind == "conda-env":
@@ -1932,6 +1940,50 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
         [f"Upgrade to {', '.join(map(code, pins))} with the tool that made {label}, then lock again."],
         reason="The command depends on the tool that made this input.",
     )
+
+
+def _requirements_parts(source: Source, cells: list[Cell]) -> list[tuple[tuple[str, ...], str]]:
+    """A requirements file's how lines, as (what the line says, the file it's for): its pins-hashes line, else a
+    change line per file, a -r include's rather than the top file's. Not for a file a lock export made."""
+    if _hashed(cells):
+        return [(("hashes", *_pins(cells)), source.shown)]
+    by_file: dict[str, list[Cell]] = {}
+    for c in cells:
+        by_file.setdefault(_origin_file(c.row.package.origin, source), []).append(c)
+    return [(("change", _what(cs), *_pins(cs)), f) for f, cs in by_file.items()]
+
+
+def _files(files: list[str], code: Callable[[str], str]) -> str:
+    named = list(map(code, files))
+    return named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"
+
+
+def _requirements_line(key: tuple[str, ...], files: list[str], code: Callable[[str], str]) -> str:
+    """The line for _requirements_parts' `key`, naming every file it's for."""
+    kind, *rest = key
+    if kind == "change":
+        what, *pins = rest
+        return f"In {_files(files, code)}, change the {what} to {', '.join(map(code, pins))}."
+    options = " ".join(f"--upgrade-package {p}" for p in rest)
+    one = len(files) == 1
+    return (
+        f"{_files(files, code)} pin{'s' * one} hashes, so instead of editing the pins to "
+        f"{', '.join(map(code, rest))}, regenerate {'it' if one else 'each'}: {code(f'pip-compile {options}')}, or "
+        f"{code(f'uv pip compile {options}')} with the options you made it with."
+    )
+
+
+def _shared_parts(source: Source, cells: list[Cell]) -> list[tuple[tuple[str, ...], str]] | None:
+    """_requirements_parts for a requirements file whose how() lines are just those, so the same line for two inputs
+    can name both (#868); None for any other input, whose lines stay its own."""
+    if (
+        source.kind != "requirements"
+        or (_hashed(cells) and _export_header(source) is not None)
+        or _cutoff_lines(cells, _plain)
+        or any(_no_edit(c) or _blocking(c, "constraint") for c in cells)
+    ):
+        return None
+    return _requirements_parts(source, cells)
 
 
 def _what(cells: list[Cell]) -> str:
@@ -2167,10 +2219,28 @@ def _lines(
             up.append(line + (f" ({'; '.join(notes)})" if notes else ""))
     split = _split(upgrades)
     ways: list[str] = []
+    # The same line for two requirements files (the same pins) is one line naming both (#868): where it goes in
+    # `ways`, and the files.
+    slots: list[tuple[int, tuple[str, ...]]] = []
+    shared: dict[tuple[str, ...], list[str]] = {}
     # A split package's pins aren't in the how line (one file can't pin two releases of it), except for a uv.lock's
     # bare --upgrade-package NAME.
     for cs in _by_source([c for c in upgrades if c.row.package.name not in split or c.source.kind == "uv"]).values():
-        ways += how(cs[0].source, cs, code)
+        parts = _shared_parts(cs[0].source, cs)
+        if parts is None:
+            ways += how(cs[0].source, cs, code)
+            continue
+        for key, file in parts:
+            if key not in shared:
+                ways.append("")
+                shared[key] = []
+                slots.append((len(ways) - 1, key))
+            if file not in shared[key]:
+                shared[key].append(file)
+    for i, key in slots:
+        ways[i] = _requirements_line(key, shared[key], code)
+    # A file a shared line names (a -r include) may also be in another input's own lines: say it once.
+    ways = list(dict.fromkeys(ways))
     for name in split:
         ways.append(_split_line(name, [c for c in upgrades if c.row.package.name == name], multi_py, code))
     if upgrades:

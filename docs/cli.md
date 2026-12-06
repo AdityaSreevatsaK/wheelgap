@@ -168,12 +168,14 @@ When no install line is left to read, that is an error too, and it names the lin
 | `--no-deps` | Taken; with `--deps` it is an error, since the line installs no dependencies |
 | `--prefer-binary` | Read only when every requirement the line installs is pinned with `==` (in `FILE`, in the files it includes, and in a `-r` inside a `-c` file; a requirement that a constraint pins with `==` counts) and `--deps` isn't used: otherwise pip may take an older release that has a wheel over a newer one that has none, while wheelgap checks the newest |
 
-**PyTorch's index.** A plain `RUN pip install NAME...` (no other options), or `RUN uv pip install --system NAME...`
+**PyTorch's index.** A plain `RUN pip install NAME...` or `RUN pip install -r FILE` (`--requirement FILE`, with
+or without names; no other options), or `RUN uv pip install --system NAME...`
 (or with `ENV UV_SYSTEM_PYTHON=1`) with only uv's own output, cache and link options (`--no-cache`, `--link-mode`,
 `-q`), on a `RUN` that may have a cache mount, with one `--index-url` or
 `--extra-index-url` on the exact HTTPS host `download.pytorch.org` no longer stops the rest of the check. For
 example, `RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
-`unknown`, with its Dockerfile line. Wheelgap sends none of the names on that line to either index: even with
+`unknown`, with its Dockerfile line. On a `-r FILE` line, every package in `FILE` and in the files it includes is
+`unknown` the same way. Wheelgap sends none of the names on that line to either index: even with
 `--extra-index-url`, pip or uv might choose a file from that host. A later requirement for the same name in the same
 Python environment is also `unknown` because the installer may keep the installed version. A requirements file used both
 before and after that install is only reported once, with that name marked `unknown` and the reason pointing to
@@ -181,7 +183,8 @@ the index line. Ordinary names on other lines are still checked. This is not a c
 warns, `--json` sets
 `summary.complete` to `false`, and `--deps` refuses because the uninspected packages can change the dependency
 set. Index URLs are not printed. Other index choices, mirrors, URLs with credentials, ports, queries or fragments,
-compound commands, and index options on a `-r FILE` line are still refused, as is a `uv pip install` line with
+compound commands, a `-c FILE`, a quoted or variable `FILE`, a `pylock.toml` and any other pip option on the line
+are still refused, as is a `uv pip install` line with
 `-r`, `-c`, `-U`, `--reinstall` or `--reinstall-package` (which would also replace what earlier lines installed) or
 without `--system`.
 
@@ -876,7 +879,9 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    the hold stays). The check that the gap package
    reached VERSION is still what proves it, since wheelgap doesn't resolve), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
    for one that pins hashes, `pip-compile --upgrade-package NAME==VERSION` or `uv pip compile --upgrade-package
-   NAME==VERSION` to regenerate it), `poetry update NAME` or
+   NAME==VERSION` to regenerate it; a package two requirements files pin at the same version is listed and counted
+   once, with one line naming both files when they need the same change, unless each file's own `-c` constraint or
+   range gives it a note naming that file), `poetry update NAME` or
    `pdm update NAME` for those locks (they stay within `pyproject.toml`'s constraints, so check the release they pick),
    and "upgrade NAME to VERSION" for the other lockfiles. Where wheelgap reads your own requirement for the package (a
    uv.lock project's dependencies, dependency groups and `[manifest]` constraints whose markers hold on the target,

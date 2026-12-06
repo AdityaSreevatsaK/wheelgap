@@ -564,7 +564,9 @@ values have `kind` and that kind's keys:
 
 The top-level `fix_summary` counts them: `{"gaps": 6, "upgrade": 4, "gap_wheel": 2, "none": 0, "not_looked_up": 0,
 "uv_may_fork": 0}`, where `none` counts only the gaps with no known fix and `gaps` is the sum of the other five. `gap_wheels` still
-lists every cell a gap wheel fills, the fallback ones too.
+lists every cell a gap wheel fills, the fallback ones too. It counts each input's entry in `packages`, so when two
+inputs pin the same package at the same version it can be higher than the count in the text summary, which lists and
+counts that package once.
 
 The top-level `fix_commands` list groups official upgrade advice by input. Each entry includes `source`,
 `packages`, `targets`, `expect` (package, minimum version and affected target labels), `edits` (absolute `file`,
