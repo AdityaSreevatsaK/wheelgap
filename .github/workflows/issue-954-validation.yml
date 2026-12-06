@@ -1,0 +1,76 @@
+name: Validate issue 954
+on:
+  push:
+    branches: [validation/954]
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: ubuntu-latest, python: "3.14t"}
+          - {os: macos-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.14"}
+    name: Issue 954 (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c809a97d6562663979d51ae2e6dd234907823f60
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "c809a97d6562663979d51ae2e6dd234907823f60"
+          test "$(git rev-parse HEAD^)" = "758b307598ff73fce5ec6ce9e3e9e8bd36d9c9ac"
+      - name: Focused offline tests
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_agent_pre_install.py
+      - name: Full offline regression suite
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c809a97d6562663979d51ae2e6dd234907823f60
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Lint
+        run: uv run --group dev ruff check --output-format=concise .
+      - name: Format
+        if: always()
+        run: uv run --group dev ruff format --check --diff .
+      - name: Type checks
+        if: always()
+        run: uv run --group dev mypy
+      - name: Strict documentation build
+        if: always()
+        run: uv run --group docs mkdocs build --strict
+      - name: Negative proof with original hook
+        if: always()
+        shell: bash
+        run: |
+          git checkout "758b307598ff73fce5ec6ce9e3e9e8bd36d9c9ac" -- integrations/claude-code/hooks/pre_install.py
+          set +e
+          uv run --group dev pytest -q tests/test_agent_pre_install.py -k 'test_plain_installs or test_cd_uses_the_target_project_and_directory'
+          code=$?
+          set -e
+          git checkout "c809a97d6562663979d51ae2e6dd234907823f60" -- integrations/claude-code/hooks/pre_install.py
+          test "$code" = 1
