@@ -283,21 +283,27 @@ For a pull request that adds `pyyaml==6.0.3` to a `uv.lock`, checked on Python 3
 > - wheelgap doesn't resolve dependencies: the rest of them must allow these releases.
 > - Gap wheels are unofficial: built by wheelgap from the PyPI sdist, not by the package's maintainers ([how to use them](recipes.md#installing-from-the-gap-wheel-index)).
 
-When the Fix column has an actionable official upgrade, the comment also ends with a collapsed
-**Prompt for a coding agent**. For example, with an exact pin edit in the project's configuration:
+When wheelgap has an exact official upgrade for a gap, the comment also ends with a collapsed
+**Prompt for a coding agent**, to paste into one. For the same `pyyaml==6.0.3`, pinned in a `pyproject.toml` beside a
+`uv.lock` at the root, with `compare-to: base` on a pull request to `main`, it reads:
 
-> Fix the new wheel gaps in uv.lock without changing the Python version or the platforms this project ships to.
->
-> 1. Upgrade these packages to releases that have wheels for every target:
->    In pyproject.toml, change pyyaml==6.0.3 to pyyaml==6.0.4; then, in the project folder, run uv lock, then uv sync.
-> 2. Check the result. This should report no new gaps:
->    `uvx wheelgap@latest diff main:./uv.lock uv.lock -p 3.15 -t linux-x86_64,win-arm64`
->
-> Don't pin a package back to an older release, change requires-python, add a package index, or vendor wheels to make
-> a gap go away. If an upgrade won't lock, stop and report the conflict instead.
+```text
+Fix the new wheel gaps in uv.lock without changing the Python version or the platforms this project ships to.
 
-The prompt uses the gate's actual ref and arguments, including a Dockerfile or custom libc version. It omits
-unofficial gap wheels, packages without one official landing for all their gaps, uncertain edits and unsupported arguments; the Fix column remains available for manual review.
+1. Upgrade these packages to releases that have wheels for every target:
+   pyyaml on linux-x86_64, pyyaml on win-arm64: In pyproject.toml, change pyyaml==6.0.3 to pyyaml>=6.0.4; then, in the project folder, run uv lock, then uv sync: uv moves each to the newest release your constraints allow, so check that it's at least pyyaml==6.0.4, then run wheelgap again.
+2. Check the result. This should report no new gaps:
+   uvx wheelgap@latest diff origin/main:./uv.lock uv.lock -p 3.15 -t linux-x86_64,win-arm64
+
+Don't pin a package back to an older release, change requires-python, add a package index, or vendor wheels to make a gap go away. If an upgrade won't lock, stop and report the conflict instead.
+```
+
+The check repeats the gate's own `args` (a Dockerfile or libc version too), and compares with `origin/` and the base
+branch's name for `compare-to: base`, or the ref you gave. The prompt has only the upgrades `--fix` gives an exact
+command or requirements pin edit for (`fix_commands` in [`wheelgap diff --fix --json`](diff.md#json)), for packages
+with one official release for all their gaps, whose files, folders and requirements have plain shapes. Anything else,
+such as a requirement to relax, an override or a gap wheel, stays in the Fix column only, and the prompt then asks to
+report the gaps left rather than work around them. It's left out when `args` has an option it can't repeat.
 The job summary has the report and fixes, so a run that can't comment still shows them.
 
 **Package names are attacker-controlled.** A pull request can put any text in its lockfile, so everything the comment

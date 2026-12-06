@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The Action's `compare-to` gate now includes a collapsed coding-agent prompt in failure comments when official upgrades can fix new wheel gaps, with upgrade instructions and the gate's verification command; unofficial gap wheels are excluded. (#944, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
+- The Action's `compare-to` comment ends with a collapsed **Prompt for a coding agent** when `--fix` has an exact official upgrade for a new gap: the upgrade's steps, then a `wheelgap diff` with the gate's own arguments against the base branch to check them. Gap wheels, requirements to relax and other advice without an exact command stay in the Fix column only. `wheelgap diff --fix --json` now has `fix_commands` too, as the main command's `--json --fix` has it. (#944, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
 
 ## 0.18.0 (2026-12-04)
 

@@ -850,7 +850,8 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
     """--json: one object. Its keys are a public interface, like the main command's --json. Versions are
     lists: empty when the input gives no version (an unpinned or unknown package, or a requirements line
     installing from git, a path or a URL); several for a uv.lock fork. With --fix, `fix_summary` counts the
-    listed gap cells as the main command's does (the `fix` entries are in `worse` and `new`)."""
+    listed gap cells as the main command's does (the `fix` entries are in `worse` and `new`), and `fix_commands` lists
+    their upgrades' exact commands, or why there's none, as the main command's does."""
     multi_py = len({t.python for t in targets}) > 1
     out: dict[str, object] = {
         "version": __version__,
@@ -869,6 +870,7 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
     }
     if fixes is not None:
         out["fix_summary"] = fix.counts(fixes.cells)
+        out["fix_commands"] = fixes.commands
     return json.dumps(out, indent=2)
 
 
@@ -946,6 +948,7 @@ class Fixes:
     fills: list[gapwheels.Fill]
     not_looked_up: dict[int, str]
     issues_urls: dict[int, str | None]
+    commands: list[dict[str, object]] = field(default_factory=list)  # --json's fix_commands (fix.commands_json)
 
 
 def add_fixes(report: Report, rows: list[Row], sources: list[Source], targets: list[Target]) -> Fixes:
@@ -977,7 +980,13 @@ def add_fixes(report: Report, rows: list[Row], sources: list[Source], targets: l
         cells.append(cell)
     shown = {(id(c.row), c.target) for c in cells}
     fills = [f for f in fills if (id(f.row), f.target) in shown]
-    return Fixes(cells, fills, not_looked_up, explain_issues_urls([c.row for c in cells], new_side))
+    return Fixes(
+        cells,
+        fills,
+        not_looked_up,
+        explain_issues_urls([c.row for c in cells], new_side),
+        fix.commands_json(cells, multi_py),
+    )
 
 
 def fix_text(fixes: Fixes, targets: list[Target]) -> list[str]:

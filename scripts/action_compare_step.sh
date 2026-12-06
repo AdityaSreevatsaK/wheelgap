@@ -154,6 +154,10 @@ if [ "$WHEELGAP_COMPARE_TO" = base ]; then
     || refuse "compare-to: base needs actions/checkout's default merge commit of the pull request; pass a git ref otherwise"
   ref=${parents[0]}
   base=(--base "${ref:0:7}" --base-branch)
+  # The coding-agent prompt's check compares with the base branch by name, as a checkout of the pull request has it.
+  verify=$ref
+  [[ "${GITHUB_BASE_REF:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]] && [[ "$GITHUB_BASE_REF" != *..* ]] \
+    && verify=origin/$GITHUB_BASE_REF
   if ! git cat-file -e "$ref^{commit}" 2>/dev/null; then
     # A shallow checkout (actions/checkout's default) doesn't have it. The checkout's own credentials fetch it, or
     # none in a public repository; with persist-credentials: false, a private one's fetch needs github-token.
@@ -164,6 +168,7 @@ else
   ref=$WHEELGAP_COMPARE_TO
   [[ "$ref" =~ ^[^-:[:space:]][^:[:space:]]*$ ]] || fail "compare-to must be base or a git ref (no spaces or colons)"
   base=(--base "$ref")
+  verify=$ref
 fi
 # REF:./PATH is relative to this directory, as the lockfile is. A file or folder of that name would be read
 # instead of git's copy, so refuse one.
@@ -180,7 +185,7 @@ _WHEELGAP_ACTION_SUGGEST=$suggestions pipx run --spec "$GITHUB_ACTION_PATH" whee
 code=$?
 "$py" "$helper" log "$dir/diff.err" || echo "::error::wheelgap: couldn't show wheelgap's messages"
 # The helper's exit code is the result: 0 or 1 only when diff's exit code and report agree, else 2.
-write_report --diff-json "$dir/diff.json" --exit-code "$code" --verification-base "$ref" --gate-args "$@"
+write_report --diff-json "$dir/diff.json" --exit-code "$code" --verification-base "$verify" --gate-args "$@"
 result=$?
 case "$result" in
   0 | 1) publish "$result" ;;

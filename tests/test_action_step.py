@@ -241,7 +241,9 @@ def test_comment_suggests_a_newer_release_when_posting_or_updating(run, previous
 
 def test_the_fix_goes_to_the_summary_and_the_comment(run):
     listing = json.dumps([mine(9, MARK + "\nOld body")])
-    r = run(WHEELGAP_FIX="TRUE", STUB_RELEASES="1", WHEELGAP_COMMENT="true", GH_COMMENTS=listing)
+    r = run(
+        WHEELGAP_FIX="TRUE", STUB_RELEASES="1", WHEELGAP_COMMENT="true", GH_COMMENTS=listing, GITHUB_BASE_REF="main"
+    )
     assert r["code"] == 1, r["log"]
     # armlib's releases (once: the Fix column replaces the comment's suggestions), nativeext's, and the gap wheel list.
     assert "has wheels for musl-aarch64" not in r["body"]
@@ -257,6 +259,11 @@ def test_the_fix_goes_to_the_summary_and_the_comment(run):
         assert "<p>How to fix:</p>" in html.unescape(text)
         # Each command in its own <code>, so it can be copied on its own.
         assert "run <code>uv lock --upgrade-package armlib</code>, then <code>uv sync</code>" in html.unescape(text)
+    # Only the comment has the prompt, and its check compares with the base branch by name.
+    assert "Prompt for a coding agent" not in r["summary"]
+    prompt = html.unescape(r["body"].split("<pre>")[1].split("</pre>")[0])
+    assert "armlib on musl-aarch64: " in prompt and "run uv lock --upgrade-package armlib, then uv sync" in prompt
+    assert "uvx wheelgap@latest diff origin/main:./uv.lock uv.lock -p 3.13 -t linux-x86_64,musl-aarch64" in prompt
     assert writes(r) == ["api -X PATCH repos/o/r/issues/comments/9"]
     # The comment output is the body that was sent.
     comment = dict(line.split("=", 1) for line in r["output"].splitlines())["comment"]

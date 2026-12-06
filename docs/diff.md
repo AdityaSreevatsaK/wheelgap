@@ -196,7 +196,7 @@ nothing, and names are judged as `wheelgap NEW --fix` judges them, by the NEW in
 ([which names leave the run](how-it-works.md#pypi-origin)); a NEW given as `REF:PATH` sends a name only when its lock
 records the PyPI index (a `uv.lock`, say), so a requirements file read that way is never looked up. The text
 report ends with `--fix`'s section for those gaps, and `--json` adds a `fix` to each `source` or `missing` cell in
-`worse` and `new`, and a `fix_summary`, both as the main command's `--json --fix` has them. Like the main command's,
+`worse` and `new`, a `fix_summary` and `fix_commands`, all as the main command's `--json --fix` has them. Like the main command's,
 it never changes the exit code. The GitHub Action's [pull request gate](ci.md#pr-gate) puts these fixes in its comment.
 
 ```bash
@@ -247,6 +247,8 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
   main command's [`--json`](output.md#json) has it (`kind` `upgrade`, `gap_wheel` or `none`); absent for an `unknown`
   or skipped cell, which `--fix` has no answer for;
 - `fix_summary` (with `--fix`): the counts of the listed gaps, as the main command's.
+- `fix_commands` (with `--fix`): the listed gaps' upgrades as exact commands, or a `reason` there's none, as the
+  main command's [`fix_commands`](output.md#fix).
 
 A skipped cell has the status `skipped` and a reason: `skip_reason` in `new`, and `old_skip_reason` or
 `new_skip_reason` in `worse` (`git`, `url`, `private index`, ...). Versions are lists: empty when the input gives no

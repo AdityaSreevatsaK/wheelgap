@@ -220,6 +220,18 @@ VERIFY_VALUES = {
 VERIFY_ALIASES = {"--python": "-p", "--target": "-t"}
 SAFE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 SAFE_REF = re.compile(r"[A-Za-z0-9_./-]+")
+# The pieces of a `how` the prompt repeats. A file, folder or requirement comes from the pull request's files, so
+# only wheelgap's own command shapes and a requirement may have spaces; anything else is one path-like word.
+NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+PROMPT_COMMAND = re.compile(
+    rf"uv lock(?: --(?:upgrade|refresh)-package {NAME})*|uv sync|(?:poetry|pdm) update {NAME}(?: {NAME})*"
+)
+SPECIFIER = r"(?:===|==|~=|!=|<=|>=|<|>) ?[A-Za-z0-9.*+!_-]+"
+PROMPT_REQUIREMENT = re.compile(rf"{NAME}(?:\[{NAME}(?:,{NAME})*\])? ?{SPECIFIER}(?: ?, ?{SPECIFIER})*")
+PROMPT_WORD = re.compile(r"[A-Za-z0-9_./-]+")
+# fix.py's reason for a plain requirements file's pin edit, the one `fix_commands` entry without a command the prompt
+# repeats (a test keeps them in step): the edit is exact, there's just no installer command to run.
+REQUIREMENTS_EDIT = "The requirements need manual edits, not an installer command."
 
 
 def verification(lockfile: str, base: str, args: list[str]) -> str | None:
@@ -230,6 +242,7 @@ def verification(lockfile: str, base: str, args: list[str]) -> str | None:
         or ".." in Path(lockfile).parts
         or not SAFE_REF.fullmatch(base)
         or base.startswith("-")
+        or ".." in base
     ):
         return None
     options = []
@@ -252,8 +265,61 @@ def verification(lockfile: str, base: str, args: list[str]) -> str | None:
     return " ".join(["uvx", "wheelgap@latest", "diff", f"{base}:./{lockfile}", lockfile, *options])
 
 
+def exact_upgrades(data: dict) -> dict[str, set[str]]:
+    """By package name (normalised), the target labels whose upgrade `fix_commands` gives an exact command or pin edit
+    for. A package any entry has only a `reason` for (a [manifest] override, a lock uv lock can't update, a cutoff to
+    move, a requirement to relax) is left out, whatever its `how` says."""
+    entries = data.get("fix_commands")
+    exact: dict[str, set[str]] = {}
+    manual: set[str] = set()
+    for entry in entries if isinstance(entries, list) else []:
+        packages, targets = (entry.get(k) if isinstance(entry, dict) else None for k in ("packages", "targets"))
+        if not (
+            isinstance(packages, list)
+            and isinstance(targets, list)
+            and all(isinstance(p, str) for p in packages + targets)
+        ):
+            continue
+        command = entry.get("command")
+        reason = entry.get("reason")
+        names = {re.sub(r"[-_.]+", "-", p).lower() for p in packages}
+        if (reason is None and isinstance(command, list) and command and all(isinstance(a, str) for a in command)) or (
+            reason == REQUIREMENTS_EDIT and command is None
+        ):
+            for name in names:
+                exact.setdefault(name, set()).update(targets)
+        else:
+            manual |= names
+    return {name: targets for name, targets in exact.items() if name not in manual}
+
+
+def portable(text: str, workspace: str) -> str | None:
+    """A code piece of a `how` with a path in the runner's checkout made relative to it (`.` for the checkout itself)
+    and written with `/`; None for a path outside it, or one that climbs out with `..`."""
+    if "\\" in text:
+        # A native Windows path: only a standalone path, never a shell command containing backslashes.
+        if not re.fullmatch(r"[A-Za-z0-9_.:\\/-]+", text):
+            return None
+        path = PureWindowsPath(text)
+        if ".." in path.parts or (path.anchor and not path.is_absolute()):
+            return None
+        if path.is_absolute():
+            try:
+                path = path.relative_to(PureWindowsPath(workspace))
+            except ValueError:
+                return None
+        return path.as_posix()
+    if text.startswith("/") and PROMPT_WORD.fullmatch(text):
+        try:
+            return Path(text).relative_to(workspace).as_posix()
+        except ValueError:
+            return None
+    return text
+
+
 def prompt_how(fix: object) -> str | None:
-    """Only official upgrades with usable how advice; do not invite a prerelease or cutoff change."""
+    """An official upgrade's `how`, only when every file, folder, requirement and command in it has a safe shape; do
+    not invite a prerelease or cutoff change."""
     if not isinstance(fix, dict) or fix.get("kind") != "upgrade" or fix.get("prerelease") or fix.get("exclude_newer"):
         return None
     how, parts = fix.get("how"), fix.get("how_parts")
@@ -267,72 +333,43 @@ def prompt_how(fix: object) -> str | None:
         or any(unicodedata.category(ch).startswith("C") for ch in how)
     ):
         return None
-    # These are the exact edits and commands for uv, Poetry, PDM and plain requirements. Exported hashes,
-    # unknown installers, missing constraints and arbitrary advice are left in the Fix column instead.
-    if not how.startswith(("In ", "Run ")) or any(
-        phrase in how for phrase in ("where the project requires", "where the script requires", "pins hashes")
-    ):
-        return None
-    if not any(
-        piece.get("code") is True
-        and (
-            piece["text"].startswith(("uv lock", "poetry update ", "pdm update "))
-            or (how.startswith("In ") and "change the " in how and "==" in piece["text"])
-        )
-        for piece in parts
-    ):
-        return None
-    # Paths/specifiers are untrusted. Keep the copyable prompt conservative rather than repeat arbitrary
-    # shell syntax, links or multiline instructions, even though the HTML itself is escaped.
+    # Paths and requirements are untrusted. Keep the copyable prompt conservative rather than repeat a folder name
+    # that reads as an instruction, shell syntax or a link, even though the HTML itself is escaped.
     workspace = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
     normalised = []
     for piece in parts:
         text = piece["text"]
         if piece.get("code") is True:
-            # Native Windows paths in fix advice need to be portable to the agent's checkout.
-            # Only normalise standalone paths, never shell commands containing backslashes.
-            if "\\" in text:
-                if not re.fullmatch(r"[A-Za-z0-9_.:\\/-]+", text):
+            if not (PROMPT_COMMAND.fullmatch(text) or PROMPT_REQUIREMENT.fullmatch(text)):
+                path = portable(text, workspace)
+                if path is None or not PROMPT_WORD.fullmatch(path) or ".." in path or path.startswith(("/", "-")):
                     return None
-                path = PureWindowsPath(text)
-                if ".." in path.parts or (path.anchor and not path.is_absolute()):
-                    return None
-                if path.is_absolute():
-                    try:
-                        path = path.relative_to(PureWindowsPath(workspace))
-                    except ValueError:
-                        return None
-                text = path.as_posix()
-            if not re.fullmatch(r"[A-Za-z0-9_./ ,=<>!~+:-]+", text):
-                return None
+                text = path
         normalised.append(text)
     how = "".join(normalised)
-    if "://" in how or "vendor " in how:
-        return None
     if how.startswith("In .,"):
         how = "In the project folder," + how[len("In .,") :]
-    workspace = workspace.rstrip("/")
-    if workspace:
-        how = how.replace(workspace + "/", "")
-        how = how.replace(f"In {workspace},", "In the project folder,")
-    return how
+    return how.replace(", in ., run ", ", in the project folder, run ")
 
 
 def prompt_lines(data: dict, lockfile: str, base: str, args: list[str]) -> list[str]:
-    """A collapsed copyable prompt, from the same per-cell fixes as the table."""
+    """A collapsed copyable prompt, from the same per-cell fixes as the table, for the upgrades `fix_commands` has an
+    exact command or pin edit for."""
     check = verification(lockfile, base, args)
     if check is None:
         return []
+    exact = exact_upgrades(data)
     hows: dict[str, list[str]] = {}
     remaining = False
     for pkg in data["worse"] + data["new"]:
         name = plain(pkg.get("name"), re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"))
+        covered = exact.get(re.sub(r"[-_.]+", "-", name).lower(), set()) if name else set()
         upgrades = []
         for target, side in pkg["targets"].items():
             fix = side.get("fix")
             how = prompt_how(fix)
             version = plain(fix.get("version")) if isinstance(fix, dict) else None
-            if not name or how is None or version is None or not plain(target, PLAIN_TARGET):
+            if not name or how is None or version is None or not plain(target, PLAIN_TARGET) or target not in covered:
                 break
             upgrades.append((how, f"{name} on {target}", version))
         # A partial upgrade or several conflicting versions for one package are not a single safe landing.
@@ -363,13 +400,13 @@ def prompt_lines(data: dict, lockfile: str, base: str, args: list[str]) -> list[
         lines.append(
             "Report any remaining gaps without an actionable official upgrade rather than working around them."
         )
-    # As for the table, all text is inert. Only our fixed line breaks and tags remain HTML.
+    # As for the table, all text is inert. Only our fixed tags remain HTML, all on one line: a blank line would end
+    # the HTML block, and GitHub would render the rest of the prompt as Markdown. &#10; is each line break.
     return [
         "",
-        "<details><summary>Prompt for a coding agent</summary>",
-        "<pre>",
-        *(esc(line, MAX_COMMENT) for line in lines),
-        "</pre></details>",
+        "<details><summary>Prompt for a coding agent</summary><pre>"
+        + "&#10;".join(esc(line, MAX_COMMENT) for line in lines)
+        + "</pre></details>",
     ]
 
 
