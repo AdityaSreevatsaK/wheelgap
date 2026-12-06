@@ -150,7 +150,8 @@ def test_cd_uses_the_subfolder_with_inherited_targets(monkeypatch, local_project
     data["tool_input"]["command"] = "cd backend && pip install -q docker pydantic-core"
     assert hook.check(data)
     assert calls[0][0][0] == "pydantic-core" and "docker" not in calls[0][0]
-    assert calls[0][1] == backend.resolve()
+    # From the project root, so wheelgap still reads the project's [tool.wheelgap] ignore and advisory settings.
+    assert calls[0][1] == local_project.resolve()
 
 
 @pytest.mark.parametrize(

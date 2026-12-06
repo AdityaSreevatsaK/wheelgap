@@ -368,14 +368,13 @@ def check(event: dict) -> list[str]:
             return []
         root, config = found
         directory = target
-    query_dir = directory if folder is not None else root
     # wheelgap reads an argument that names a file or folder as an input, not a package: `pip install docker` beside
     # a docker/ folder would check that folder's requirements. pip and uv read it as a name, so leave those out.
     specs = [s for s in specs if not any((base / s.split("==")[0]).exists() for base in (root, directory))]
     if not specs:
         return []
     if not config.get("python") or not config.get("targets"):
-        discovered = query(["--suggest-targets", str(root), "--json"], query_dir, deadline)
+        discovered = query(["--suggest-targets", str(root), "--json"], root, deadline)
         # An unreadable input can hide a deployment target; do not turn a partial suggestion into certainty.
         if discovered.get("unreadable"):
             return []
@@ -383,7 +382,9 @@ def check(event: dict) -> list[str]:
     args = target_args(config)
     if not args:
         return []
-    report = query([*specs, *args, "--deps", "--explain", "--suggest", "--json"], query_dir, deadline)
+    # From the project root, as for a plain command there: wheelgap reads the rest of [tool.wheelgap] (ignore,
+    # advisory) from its working directory's pyproject.toml, and a subfolder with none of its own has to keep them.
+    report = query([*specs, *args, "--deps", "--explain", "--suggest", "--json"], root, deadline)
     return warnings(report)
 
 
