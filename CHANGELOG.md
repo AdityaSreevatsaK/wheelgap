@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Claude Code plugin now has a non-blocking `PostToolUse` hook that compares changed tracked lockfiles and pinned requirements with HEAD, reports new or worsened wheel gaps for the project's targets and offers official upgrade advice when available. Both hooks share configuration and private-index safeguards and a 20-second check budget; set `WHEELGAP_POST_TOOL_USE=0` to disable the new hook. (#973, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
+
 ## 0.19.0 (2026-12-06)
 
 - The Claude Code plugin has a `PreToolUse` hook: before the agent runs a plain `uv add`, `uv pip install`, `pip install`, `poetry add` or `pdm add` of package names (or `NAME==VERSION` pins), it checks them for the project's Pythons and targets (from `[tool.wheelgap]`, else `--suggest-targets`) and tells the agent about wheel gaps and the upgrades that close them; for a dependency, it names the package that brings it in instead of a release. It never blocks or changes the install, gives up after 20 seconds, skips commands with options, URLs or shell syntax, a private index, and names that are also files or folders in the project, and needs `python3` 3.11 or newer (with an older one it says the check was skipped). (#945, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
