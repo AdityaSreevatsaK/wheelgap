@@ -198,11 +198,45 @@ def test_multi_target_warning_is_one_line_per_package():
     ]
 
 
+def test_old_python_says_the_check_was_skipped(monkeypatch, local_project):
+    # The stock macOS python3 is 3.9, which has no tomllib: say so on an install, and stay quiet otherwise.
+    monkeypatch.setattr(hook, "tomllib", None)
+    monkeypatch.setattr(hook, "query", lambda *a: pytest.fail("no lookup without tomllib"))
+    assert hook.check(event(local_project)) == [hook.OLD_PYTHON]
+    quiet = {"tool_name": "Bash", "cwd": str(local_project), "tool_input": {"command": "ls"}}
+    assert hook.check(quiet) == []
+
+
+@pytest.mark.parametrize("folder", ["", "sub"])
+def test_a_name_that_is_also_a_path_is_left_out(monkeypatch, local_project, folder):
+    # wheelgap reads `docker` as the docker/ folder when it exists, so it would check that folder's requirements.
+    (local_project / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython=["3.15"]\ntargets=["linux-aarch64"]\n', encoding="utf-8"
+    )
+    cwd = local_project / folder
+    cwd.mkdir(exist_ok=True)
+    (cwd / "docker").mkdir()
+    calls = []
+    monkeypatch.setattr(hook, "query", lambda args, cwd, deadline: calls.append(args) or report())
+    only = {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": "pip install docker"}}
+    assert hook.check(only) == [] and calls == []
+    both = {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": "pip install docker pydantic-core"}}
+    hook.check(both)
+    assert calls[0][0] == "pydantic-core" and "docker" not in calls[0]
+
+
+@pytest.mark.parametrize("key", ["macos", "ios"])
+def test_a_major_only_apple_version_is_read(key):
+    # wheelgap takes `--macos 14`; the hook mustn't turn itself off for it.
+    assert hook.target_args({"python": ["3.14"], "targets": ["macos-arm64"], key: "14"})[-2:] == [f"--{key}", "14"]
+
+
 def test_hook_registration():
     data = json.loads((ROOT / "integrations/claude-code/hooks/hooks.json").read_text(encoding="utf-8"))
     entry = data["hooks"]["PreToolUse"][0]
     assert entry["matcher"] == "Bash"
-    assert entry["hooks"][0]["command"].endswith('/hooks/pre_install.py"')
+    # `|| true`: a missing python3 (Windows without one on PATH) mustn't report a hook error on every command.
+    assert entry["hooks"][0]["command"].endswith('/hooks/pre_install.py" || true')
     assert entry["hooks"][0]["timeout"] >= hook.TIME_LIMIT
 
 

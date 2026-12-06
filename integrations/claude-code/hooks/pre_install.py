@@ -9,8 +9,12 @@ import re
 import subprocess
 import sys
 import time
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # Python 3.10 or older (the stock macOS python3 is 3.9): say so on an install, else stay quiet
+    tomllib = None  # type: ignore[assignment]
 
 TIME_LIMIT = 20
 INSTALLERS = (("uv", "add"), ("uv", "pip", "install"), ("pip", "install"), ("poetry", "add"), ("pdm", "add"))
@@ -22,6 +26,7 @@ PLATFORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 INDEX_KEYS = {"index", "sources", "index-url", "extra-index-url", "find-links", "no-index", "default-index", "source"}
 INCOMPLETE = "wheelgap: dependency check did not finish; wheel compatibility is not confirmed."
 TIMED_OUT = "wheelgap: dependency check did not finish within 20 seconds; wheel compatibility is not confirmed."
+OLD_PYTHON = "wheelgap: dependency check skipped; the hook needs python3 3.11 or newer."
 
 
 def packages(command: object) -> list[str]:
@@ -205,8 +210,8 @@ def target_args(config: dict) -> list[str]:
     for key, pattern in (
         ("glibc", r"[0-9]+\.[0-9]+"),
         ("musl", r"[0-9]+\.[0-9]+"),
-        ("macos", r"[0-9]+\.[0-9]+"),
-        ("ios", r"[0-9]+\.[0-9]+"),
+        ("macos", r"[0-9]+(?:\.[0-9]+)?"),
+        ("ios", r"[0-9]+(?:\.[0-9]+)?"),
         ("android-api", r"[0-9]+"),
         ("distro", r"[A-Za-z0-9_.-]+"),
     ):
@@ -302,10 +307,17 @@ def check(event: dict) -> list[str]:
     cwd = event.get("cwd")
     if not specs or not isinstance(cwd, str) or not Path(cwd).is_dir():
         return []
+    if tomllib is None:
+        return [OLD_PYTHON]
     found = project(Path(cwd))
     if found is None:
         return []
     root, config = found
+    # wheelgap reads an argument that names a file or folder as an input, not a package: `pip install docker` beside
+    # a docker/ folder would check that folder's requirements. pip and uv read it as a name, so leave those out.
+    specs = [s for s in specs if not any((base / s.split("==")[0]).exists() for base in (root, Path(cwd)))]
+    if not specs:
+        return []
     if not config.get("python") or not config.get("targets"):
         discovered = query(["--suggest-targets", str(root), "--json"], root, deadline)
         # An unreadable input can hide a deployment target; do not turn a partial suggestion into certainty.

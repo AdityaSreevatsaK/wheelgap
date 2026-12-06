@@ -85,8 +85,9 @@ into your project's `.agents/skills/` folder.
 
 The Claude Code plugin also has a non-blocking `PreToolUse` hook for simple `uv add`, `uv pip install`,
 `pip install`, `poetry add` and `pdm add` commands. It needs Python 3.11 or later as `python3` on PATH
-and uv. Only literal package names and exact `NAME==VERSION` pins are checked; options, URLs, shell
-expansions and compound commands are skipped. It uses the project's `[tool.wheelgap]` Python and targets,
+and uv (with an older Python it says the check was skipped). Only literal package names and exact
+`NAME==VERSION` pins are checked; options, URLs, shell expansions and compound commands are skipped, and so is a
+name that is also a file or folder in the project, which wheelgap would read as an input. It uses the project's `[tool.wheelgap]` Python and targets,
 or reads them with `--suggest-targets` when missing; it never guesses missing targets.
 
 The hook runs `uvx wheelgap@latest` with `--deps --explain --suggest --json`, keeping the normal cache.
