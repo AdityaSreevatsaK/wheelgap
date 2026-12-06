@@ -28,6 +28,17 @@ SPEC.loader.exec_module(hook)
         ("pip install pydantic_core==2.4.0", ["pydantic_core==2.4.0"]),
         ("poetry add orjson", ["orjson"]),
         ('pdm add "armlib==1.0+local"', ["armlib==1.0+local"]),
+        ("uv add --dev httpx", ["httpx"]),
+        ("uv add --group docs httpx", ["httpx"]),
+        ("uv add --optional docs httpx", ["httpx"]),
+        ("uv add --group=docs httpx idna", ["httpx", "idna"]),
+        ("uv add --optional=docs httpx==1.2", ["httpx==1.2"]),
+        ("uv add httpx --group docs idna httpx", ["httpx", "idna"]),
+        ("pip install -U httpx", ["httpx"]),
+        ("pip install -q httpx", ["httpx"]),
+        ("pip install --upgrade httpx", ["httpx"]),
+        ("pip install --quiet httpx -U idna==1.2", ["httpx", "idna==1.2"]),
+        ("uv pip install -U -q httpx", ["httpx"]),
     ],
 )
 def test_plain_installs(command, expected):
@@ -51,6 +62,19 @@ def test_plain_installs(command, expected):
         "pip install a | cat",
         "pip install a > log",
         "pip install a --index-url https://example.org",
+        "pip install -U a --index-url https://example.org",
+        "pip install -q -r requirements.txt",
+        "pip install -U --no-binary a b",
+        "pip install --dev a",
+        "poetry add --dev a",
+        "uv add --dev --index-url https://example.org a",
+        "uv add --group",
+        "uv add --group --dev a",
+        "uv add --group=$GROUP a",
+        "uv add --optional docs",
+        "uv add --optional= a",
+        "uv add --unknown a",
+        "pip install -U a && echo b",
         "pip install a==1.*",
         "cd x && uv add a",
         "uv add",
@@ -84,6 +108,112 @@ def local_project(monkeypatch, tmp_path):
     monkeypatch.setattr(hook, "custom_index", lambda: False)
     monkeypatch.setattr(hook, "external_config", lambda root: False)
     return tmp_path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd backend && uv add --dev pydantic-core",
+        "cd ./backend && pip install -U pydantic-core",
+        "cd backend/ && uv add --group docs pydantic-core",
+    ],
+)
+def test_cd_uses_the_target_project_and_directory(monkeypatch, local_project, command):
+    monkeypatch.delenv("CDPATH", raising=False)
+    (local_project / ".git").mkdir()
+    backend = local_project / "backend"
+    backend.mkdir()
+    (backend / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython=["3.15"]\ntargets=["linux-aarch64"]\n', encoding="utf-8"
+    )
+    calls = []
+    monkeypatch.setattr(hook, "query", lambda args, cwd, deadline: calls.append((args, cwd)) or report())
+    data = event(local_project)
+    data["tool_input"]["command"] = command
+    assert hook.check(data)
+    assert len(calls) == 1
+    assert calls[0][0][:5] == ["pydantic-core", "-p", "3.15", "-t", "linux-aarch64"]
+    assert calls[0][1] == backend.resolve()
+
+
+def test_cd_uses_the_subfolder_with_inherited_targets(monkeypatch, local_project):
+    monkeypatch.delenv("CDPATH", raising=False)
+    (local_project / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython=["3.15"]\ntargets=["linux-aarch64"]\n', encoding="utf-8"
+    )
+    backend = local_project / "backend"
+    backend.mkdir()
+    (backend / "docker").mkdir()
+    calls = []
+    monkeypatch.setattr(hook, "query", lambda args, cwd, deadline: calls.append((args, cwd)) or report())
+    data = event(local_project)
+    data["tool_input"]["command"] = "cd backend && pip install -q docker pydantic-core"
+    assert hook.check(data)
+    assert calls[0][0][0] == "pydantic-core" and "docker" not in calls[0][0]
+    assert calls[0][1] == backend.resolve()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../outside && uv add a",
+        "cd /tmp && uv add a",
+        "cd missing && uv add a",
+        "cd $DIR && uv add a",
+        "cd backend; uv add a",
+        "cd backend && uv add a && echo b",
+        "cd backend && pip install -U --index-url https://example.org a",
+        "cd backend && cd inner && uv add a",
+        "cd backend\n&& uv add a",
+        "cd - && uv add a",
+    ],
+)
+def test_skip_unsafe_cd(monkeypatch, local_project, command):
+    monkeypatch.delenv("CDPATH", raising=False)
+    (local_project / ".git").mkdir()
+    (local_project / "backend").mkdir()
+    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up names"))
+    data = event(local_project)
+    data["tool_input"]["command"] = command
+    assert hook.check(data) == []
+
+
+def test_cd_skips_symlink_outside_project(monkeypatch, local_project, tmp_path):
+    monkeypatch.delenv("CDPATH", raising=False)
+    root = local_project / "project"
+    root.mkdir()
+    (root / ".git").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (root / "backend").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up names"))
+    data = event(root)
+    data["tool_input"]["command"] = "cd backend && uv add a"
+    assert hook.check(data) == []
+
+
+def test_cd_skips_private_subproject(monkeypatch, local_project):
+    monkeypatch.delenv("CDPATH", raising=False)
+    (local_project / ".git").mkdir()
+    backend = local_project / "backend"
+    backend.mkdir()
+    (backend / "pyproject.toml").write_text('[tool.uv]\nindex-url="https://private.example/simple"\n', encoding="utf-8")
+    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up private names"))
+    data = event(local_project)
+    data["tool_input"]["command"] = "cd backend && uv add --dev a"
+    assert hook.check(data) == []
+
+
+def test_cd_skips_cdpath(monkeypatch, local_project):
+    monkeypatch.setenv("CDPATH", "/other")
+    (local_project / "backend").mkdir()
+    monkeypatch.setattr(hook, "query", lambda *args: pytest.fail("must not look up names"))
+    data = event(local_project)
+    data["tool_input"]["command"] = "cd backend && uv add a"
+    assert hook.check(data) == []
 
 
 def test_configured_targets_and_warning(monkeypatch, local_project):

@@ -27,10 +27,20 @@ INDEX_KEYS = {"index", "sources", "index-url", "extra-index-url", "find-links", 
 INCOMPLETE = "wheelgap: dependency check did not finish; wheel compatibility is not confirmed."
 TIMED_OUT = "wheelgap: dependency check did not finish within 20 seconds; wheel compatibility is not confirmed."
 OLD_PYTHON = "wheelgap: dependency check skipped; the hook needs python3 3.11 or newer."
+# Only flags that leave the requested package specs unchanged, at the installer level that accepts them.
+PIP_FLAGS = {"-U", "--upgrade", "-q", "--quiet"}
+UV_ADD_VALUES = {"--group", "--optional"}
+CD_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?")
+
+
+def literal(word: str) -> str:
+    if len(word) > 2 and word[0] in "'\"" and word[-1] == word[0]:
+        return word[1:-1]
+    return word
 
 
 def packages(command: object) -> list[str]:
-    """Only a literal install command and literal specs, not a shell program."""
+    """Only a literal install, with a small installer-specific flag allowlist."""
     if not isinstance(command, str) or any(ch.isspace() and ch not in " \t" for ch in command):
         return []
     words = command.split()
@@ -38,14 +48,45 @@ def packages(command: object) -> list[str]:
         if tuple(words[: len(prefix)]) != prefix:
             continue
         specs = []
-        for word in words[len(prefix) :]:
-            if len(word) > 2 and word[0] in "'\"" and word[-1] == word[0]:
-                word = word[1:-1]
+        rest = iter(words[len(prefix) :])
+        for word in rest:
+            if prefix == ("uv", "add"):
+                if word == "--dev":
+                    continue
+                flag, equals, value = word.partition("=")
+                if flag in UV_ADD_VALUES:
+                    value = literal(value if equals else next(rest, ""))
+                    if not NAME.fullmatch(value):
+                        return []
+                    continue
+            if prefix in (("pip", "install"), ("uv", "pip", "install")) and word in PIP_FLAGS:
+                continue
+            word = literal(word)
             if not SPEC.fullmatch(word):
                 return []
             specs.append(word)
         return list(dict.fromkeys(specs))
     return []
+
+
+def install(command: object) -> tuple[str | None, list[str]]:
+    """Recognise one optional literal cd DIR && prefix; never interpret a shell program."""
+    if not isinstance(command, str) or any(ch.isspace() and ch not in " \t" for ch in command):
+        return None, []
+    words = command.split(maxsplit=3)
+    if words and words[0] == "cd":
+        if len(words) != 4 or words[2] != "&&":
+            return None, []
+        folder = words[1]
+        if (
+            not CD_PATH.fullmatch(folder)
+            or folder.startswith("-")
+            or ".." in folder.split("/")
+            or os.environ.get("CDPATH")
+        ):
+            return None, []
+        return folder, packages(words[3])
+    return None, packages(command)
 
 
 def table(value: object) -> dict:
@@ -303,23 +344,38 @@ def check(event: dict) -> list[str]:
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return []
-    specs = packages(tool_input.get("command"))
+    folder, specs = install(tool_input.get("command"))
     cwd = event.get("cwd")
     if not specs or not isinstance(cwd, str) or not Path(cwd).is_dir():
         return []
     if tomllib is None:
         return [OLD_PYTHON]
-    found = project(Path(cwd))
+    directory = Path(cwd).resolve()
+    found = project(directory)
     if found is None:
         return []
     root, config = found
+    if folder is not None:
+        # Resolve symlinks before checking the boundary; a directory outside the project is not our input.
+        try:
+            target = (directory / folder).resolve(strict=True)
+        except (OSError, RuntimeError):
+            return []
+        if not target.is_dir() or not target.is_relative_to(root.resolve()):
+            return []
+        found = project(target)
+        if found is None or external_config(target):
+            return []
+        root, config = found
+        directory = target
+    query_dir = directory if folder is not None else root
     # wheelgap reads an argument that names a file or folder as an input, not a package: `pip install docker` beside
     # a docker/ folder would check that folder's requirements. pip and uv read it as a name, so leave those out.
-    specs = [s for s in specs if not any((base / s.split("==")[0]).exists() for base in (root, Path(cwd)))]
+    specs = [s for s in specs if not any((base / s.split("==")[0]).exists() for base in (root, directory))]
     if not specs:
         return []
     if not config.get("python") or not config.get("targets"):
-        discovered = query(["--suggest-targets", str(root), "--json"], root, deadline)
+        discovered = query(["--suggest-targets", str(root), "--json"], query_dir, deadline)
         # An unreadable input can hide a deployment target; do not turn a partial suggestion into certainty.
         if discovered.get("unreadable"):
             return []
@@ -327,7 +383,7 @@ def check(event: dict) -> list[str]:
     args = target_args(config)
     if not args:
         return []
-    report = query([*specs, *args, "--deps", "--explain", "--suggest", "--json"], root, deadline)
+    report = query([*specs, *args, "--deps", "--explain", "--suggest", "--json"], query_dir, deadline)
     return warnings(report)
 
 
