@@ -6796,7 +6796,6 @@ def test_cli_dockerfile_inputs_pytorch_index_has_unknown_rows_without_lookups(
         "--index-url https://download.pytorch.org.example.test/private",
         "--index-url https://download.pytorch.org/private --extra-index-url https://example.test/secret",
         "--index-url https://download.pytorch.org/private --find-links /wheels",
-        "--index-url https://download.pytorch.org/private -r requirements.txt",
         "-i https://download.pytorch.org/private",
         "--index-url https://download.pytorch.org/private && pip install purewheel",
     ],
@@ -6970,6 +6969,151 @@ def test_cli_dockerfile_inputs_uv_pytorch_index_flag_overrides_env_and_refuses_d
     assert fake_pypi == []
     assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--deps", "--json"]) == 2
     assert "--deps" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert fake_pypi == []
+
+
+@pytest.mark.parametrize("index_option", ["--index-url ", "--extra-index-url="])
+@pytest.mark.parametrize("req_option", ["-r ", "-r", "--requirement ", "--requirement="])
+def test_cli_dockerfile_inputs_pip_r_pytorch_index_has_unknown_rows_without_lookups(
+    tmp_path, capsys, fake_pypi, index_option, req_option
+):
+    index = "https://download.pytorch.org/whl/cpu"
+    path = _context(
+        tmp_path,
+        "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements-torch.txt requirements.txt .\n"
+        f"RUN pip install {req_option}requirements-torch.txt {index_option}{index}\n"
+        "RUN pip install -r requirements.txt\n",
+    )
+    (tmp_path / "requirements-torch.txt").write_text("torch==2.9.1+cpu\ntorchvision==0.24.1+cpu\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("Torch==2.9.1\npurewheel==3.1\n", encoding="utf-8")
+    argv = ["--dockerfile", str(path), "--dockerfile-inputs", "--no-cache"]
+    assert main([*argv, "--json", "--online", "--explain"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    rows = report["packages"]
+    assert len(rows) == 4
+    for row in rows:
+        if row["name"] == "purewheel":
+            assert set(row["results"].values()) == {"wheel"}
+            assert row["error"] is None
+        else:
+            assert set(row["results"].values()) == {"unknown"}
+            assert f"{path}:4" in row["error"]
+            assert "doesn't read" in row["error"]
+    assert report["summary"]["complete"] is False
+    assert [(w["line"], w["kind"]) for w in report["dockerfile_warnings"]] == [(4, "may-install")]
+    assert index not in out + err
+    assert fake_pypi == ["https://pypi.org/pypi/purewheel/3.1/json"]
+
+
+def test_cli_dockerfile_inputs_pip_r_pytorch_index_reads_names_beside_the_file(tmp_path, capsys, fake_pypi):
+    # Names and a -r FILE on the one PyTorch line: both are unknown.
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nWORKDIR /app\nCOPY requirements.txt .\n"
+        "RUN pip install torch==2.9.1 -r requirements.txt --index-url https://download.pytorch.org/private\n",
+    )
+    (tmp_path / "requirements.txt").write_text("torchvision==0.24.1\n", encoding="utf-8")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json", "--no-cache"]) == 1
+    out, err = capsys.readouterr()
+    rows = json.loads(out)["packages"]
+    assert sorted(row["name"] for row in rows) == ["torch", "torchvision"]
+    for row in rows:
+        assert set(row["results"].values()) == {"unknown"}
+        assert f"{path}:4:" in row["error"]
+    assert "download.pytorch.org/private" not in out + err
+    assert fake_pypi == []
+
+
+def test_cli_dockerfile_inputs_pip_r_pytorch_index_file_with_its_own_index_option(tmp_path, capsys, fake_pypi):
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nWORKDIR /app\nCOPY requirements.txt .\n"
+        "RUN pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cpu\n",
+    )
+    (tmp_path / "requirements.txt").write_text(
+        "--extra-index-url https://user:filesecret@mirror.example.test/simple\ntorch==2.9.1\n", encoding="utf-8"
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json", "--no-cache"]) == 1
+    out, err = capsys.readouterr()
+    rows = json.loads(out)["packages"]
+    assert [row["name"] for row in rows] == ["torch"]
+    assert set(rows[0]["results"].values()) == {"unknown"}
+    assert f"{path}:4:" in rows[0]["error"]
+    assert "filesecret" not in out + err
+    assert "mirror.example.test" not in out + err
+    assert fake_pypi == []
+
+
+def test_cli_dockerfile_inputs_pip_r_pytorch_index_marks_an_included_file(tmp_path, capsys, fake_pypi):
+    # A file the PyTorch line's file includes holds packages from that index too, when a later line installs it.
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nWORKDIR /app\nCOPY requirements.txt inc.txt .\n"
+        "RUN pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cpu\n"
+        "RUN pip install -r inc.txt\n",
+        files=("requirements.txt", "inc.txt"),
+    )
+    (tmp_path / "requirements.txt").write_text("-r inc.txt\ntorch==2.9.1\n", encoding="utf-8")
+    (tmp_path / "inc.txt").write_text("torchvision==0.24.1\n", encoding="utf-8")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json", "--no-cache"]) == 1
+    rows = json.loads(capsys.readouterr().out)["packages"]
+    assert sorted(row["name"] for row in rows) == ["torch", "torchvision", "torchvision"]
+    for row in rows:
+        assert set(row["results"].values()) == {"unknown"}
+        assert f"{path}:4:" in row["error"]
+    assert fake_pypi == []
+
+
+def test_cli_dockerfile_inputs_pip_r_pytorch_index_refuses_a_lock(tmp_path, capsys, fake_pypi):
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nWORKDIR /app\nCOPY pylock.toml .\n"
+        "RUN pip install -r pylock.toml --index-url https://download.pytorch.org/whl/cpu\n",
+        files=(),
+    )
+    (tmp_path / "pylock.toml").write_text(
+        'lock-version = "1.0"\ncreated-by = "pip"\n\n[[packages]]\nname = "torch"\nversion = "2.9.1"\n',
+        encoding="utf-8",
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out)["error"]["type"] == "DockerfileError"
+    assert f"{path}:4: pip install -r pylock.toml with a PyTorch index option isn't read" in err
+    assert "://" not in out + err
+    assert fake_pypi == []
+
+
+@pytest.mark.parametrize(
+    ("install_line", "expected"),
+    [
+        (
+            "RUN pip install -r requirements-torch.txt --index-url https://user:secret@download.pytorch.org/whl/cpu\n",
+            "pip install --index-url: ",
+        ),
+        ("RUN pip install -r requirements-torch.txt --index-url https://evil.example.com/simple\n", "--index-url"),
+        ("RUN pip install -r missing.txt --index-url https://download.pytorch.org/whl/cpu\n", "/app/missing.txt isn't"),
+        # Not a plain FILE: refused as any index option on the line is.
+        ('RUN pip install -r "requirements-torch.txt" --index-url https://download.pytorch.org/whl/cpu\n', "--index"),
+        ("RUN pip install -r $REQS --index-url https://download.pytorch.org/whl/cpu\n", "--index-url"),
+        (
+            "RUN pip install -r requirements-torch.txt -c requirements-torch.txt "
+            "--index-url https://download.pytorch.org/whl/cpu\n",
+            "--index-url",
+        ),
+    ],
+)
+def test_cli_dockerfile_inputs_pip_r_pytorch_index_refuses_bad_forms(
+    tmp_path, capsys, fake_pypi, install_line, expected
+):
+    path = _context(tmp_path, f"FROM python:3.12\nWORKDIR /app\nCOPY requirements-torch.txt .\n{install_line}")
+    (tmp_path / "requirements-torch.txt").write_text("torch==2.9.1+cpu\n", encoding="utf-8")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out)["error"]["type"] == "DockerfileError"
+    assert f"{path}:4: " in err
+    assert expected in err
+    assert "secret" not in out + err
     assert fake_pypi == []
 
 
