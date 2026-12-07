@@ -1,0 +1,76 @@
+name: Validate issue 638
+on:
+  push:
+    branches: [validation/638]
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: ubuntu-latest, python: "3.14t"}
+          - {os: macos-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.14"}
+    name: Issue 638 (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f4318031f66def7494200590e4e8d26c4e784682
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Verify candidate
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "f4318031f66def7494200590e4e8d26c4e784682"
+          test "$(git rev-parse HEAD^)" = "b915fa813ef4e990e5839ef61cc2e20080f5d180"
+      - name: Focused offline tests
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_python_patch.py tests/test_targets.py tests/test_pypi.py tests/test_check.py tests/test_diff.py
+      - name: Full offline regression suite
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f4318031f66def7494200590e4e8d26c4e784682
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Lint
+        run: uv run --group dev ruff check --output-format=concise .
+      - name: Format
+        if: always()
+        run: uv run --group dev ruff format --check --diff .
+      - name: Type checks
+        if: always()
+        run: uv run --group dev mypy
+      - name: Strict documentation build
+        if: always()
+        run: uv run --group docs mkdocs build --strict
+      - name: Negative proof with original compatibility check
+        if: always()
+        shell: bash
+        run: |
+          git checkout "b915fa813ef4e990e5839ef61cc2e20080f5d180" -- src/wheelgap/pypi.py
+          set +e
+          uv run --group dev pytest -q tests/test_python_patch.py -k test_requires_python_uses_exact_patch
+          code=$?
+          set -e
+          git checkout "f4318031f66def7494200590e4e8d26c4e784682" -- src/wheelgap/pypi.py
+          test "$code" = 1
