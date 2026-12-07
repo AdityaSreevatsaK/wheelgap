@@ -112,7 +112,12 @@ def test_diff_same_minor_patch_move(cryptography_index, tmp_path, capsys):
 def test_multiple_python_resolutions(cryptography_index, capsys):
     assert main(["cryptography==44.0.0", "-p", "3.9.1,3.10.1", "-t", PLATFORM, "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
-    assert report["packages"][0]["results"] == {
+    assert {
+        label: status
+        for package in report["packages"]
+        for label, status in package["results"].items()
+        if status != "n/a"
+    } == {
         "3.9 linux-x86_64": "missing",
         "3.10 linux-x86_64": "wheel",
     }

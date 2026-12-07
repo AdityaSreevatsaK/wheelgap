@@ -2702,7 +2702,10 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 if not any(
                     p == pin_full
                     or p == pin_short
-                    or (not pin_patch and ".".join(p.removesuffix("t").split(".")[:2]) + ("t" if p.endswith("t") else "") == pin_short)
+                    or (
+                        not pin_patch
+                        and ".".join(p.removesuffix("t").split(".")[:2]) + ("t" if p.endswith("t") else "") == pin_short
+                    )
                     for p in docker_pythons
                 ):
                     raise DockerfileError(

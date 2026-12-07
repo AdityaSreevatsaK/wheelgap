@@ -592,7 +592,9 @@ def pdm_not_covered(
         ]
         if not sides:
             continue
-        if sides == [1] and was.python_spec != t.python_spec:  # the change moved to a Python the new lock's targets leave out
+        if (
+            sides == [1] and was.python_spec != t.python_spec
+        ):  # the change moved to a Python the new lock's targets leave out
             reason = (
                 f"the new side runs Python {t.python} (the old one {was.python}), which the new lockfile's "
                 f"`pdm lock` targets ({_pdm_pythons(locked[1])}) leave out"
@@ -1282,9 +1284,12 @@ def interpreter_line(info: dict) -> str:
     if "image" in old and "image" in new and old["image"] != new["image"]:
         moved = f"{old['image']} → {new['image']}"
     else:
+
         def shown(side: dict) -> str:
             patches = side.get("python_patches", {})
-            return ", ".join(patches[p] + ("t" if p.endswith("t") else "") if p in patches else p for p in side["pythons"])
+            return ", ".join(
+                patches[p] + ("t" if p.endswith("t") else "") if p in patches else p for p in side["pythons"]
+            )
 
         moved = f"Python {shown(old)} → {shown(new)}"
     where = {side["from"] for side in (old, new) if side.get("from")}
@@ -1549,7 +1554,13 @@ def _main(argv: list[str] | None, prog: str) -> int:
                             name: {
                                 "pythons": list(dict.fromkeys(t.python for t in side_targets_)),
                                 **(
-                                    {"python_patches": {t.python: t.python_patch for t in side_targets_ if t.python_patch is not None}}
+                                    {
+                                        "python_patches": {
+                                            t.python: t.python_patch
+                                            for t in side_targets_
+                                            if t.python_patch is not None
+                                        }
+                                    }
                                     if any(t.python_patch is not None for t in side_targets_)
                                     else {}
                                 ),
