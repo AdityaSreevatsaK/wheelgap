@@ -137,6 +137,7 @@ When no install line is left to read, that is an error too, and it names the lin
 | --- | --- |
 | `RUN pip install -r FILE` — also `pip3`, `python -m pip`, `python3 -m pip`, `/usr/local/bin/pip`; `pythonX.Y -m pip` and `pipX.Y` when X.Y is every Python checked; a venv's `pip` when an earlier `python -m venv` made it, also through `ENV PATH=/venv/bin:$PATH` (with `$NAME` from an earlier `ENV` or `ARG` expanded, as BuildKit does: `ENV PATH="$VIRTUAL_ENV/bin:$PATH"`) or `. /venv/bin/activate` | The file's requirements, with `-c FILE` and the flags below |
 | `RUN pip install NAME`, `NAME==VERSION`, `"NAME>=1,<2"`, `NAME[extra]`, alone or beside `-r FILE` — `RUN pip install numpy==2.3.4`, `pip install "numpy<3" pandas`, `pip install 'uvicorn[standard]'` | Checked the way requirements given on wheelgap's own command line are (`wheelgap numpy==2.3.4 pandas`): a pin is that version, and anything else is the newest release pip would pick today, with a note (`Dockerfile:5: RUN pip install names 1 unpinned package (pandas), so the newest matching release was checked`). Each such line is its own source in the report, labelled `Dockerfile:5`, and `--json` lists the lines in [`dockerfile_packages`](output.md#json). What the names pull in is checked with `--deps`, as for any input, extras included. A name written with a variable is read when the variable has a literal value from an earlier `ENV` or `ARG` (`ARG TORCH=2.4.1` then `pip install torch==$TORCH`), with a note that the `ARG`'s default was used (pass `--build-arg` if your build sets another). Only a line that names nothing but `pip`, `setuptools` and `wheel` is passed over; `pip install uv` or `poetry` is checked like any other package |
+| `RUN pip install .`, with or without `--no-cache-dir` | Reads the copied `pyproject.toml` in the working folder and checks its static `[project]` dependencies just as `wheelgap pyproject.toml` does: ranges are checked at the newest matching release. The local project's wheel and isolated build requirements aren't checked; the report records this in `dockerfile_notes`. This form doesn't read extras on the command line, another project path, editable installs, `uv pip install .`, or `--deps`. Missing or dynamic project metadata is an error that names the line. |
 | `RUN uv pip install --system -r FILE` | The file's requirements as uv installs them (below), with `-c FILE` and uv's flags. The `COPY --from=ghcr.io/astral-sh/uv[:TAG] /uv /uvx DEST/` that puts uv in the image is read (`/uvx` is optional) |
 | `RUN uv pip install --system NAME`, `NAME==VERSION`, `"NAME>=1,<2"`, alone or beside `-r FILE` | Checked as uv installs the requirement. Exact pins use the named version; bare names and ranges are resolved with uv-specific safeguards. If the selected release cannot be established safely, the result is `unknown`, with an explanation. Dependencies remain outside the check unless they are explicitly listed. |
 | `RUN uv sync --locked` or `--frozen` | The `uv.lock` and `pyproject.toml` in the folder the line runs in, followed back to the build context as a `-r` file is — they must come from beside each other there — and the lock is checked as `wheelgap uv.lock` is, with `uv sync`'s own selection: the project's dependencies and its default groups, `--no-dev` leaving the dev group out as uv does. The project itself is listed as skipped, as an editable is for `wheelgap uv.lock`; when it has a `[build-system]`, uv builds it in the image, and the build requirements it fetches for that, which the lock doesn't pin, aren't checked. The sync's flags and files, and what it refuses, are below |
@@ -169,11 +170,13 @@ When no install line is left to read, that is an error too, and it names the lin
 | `--prefer-binary` | Read only when every requirement the line installs is pinned with `==` (in `FILE`, in the files it includes, and in a `-r` inside a `-c` file; a requirement that a constraint pins with `==` counts) and `--deps` isn't used: otherwise pip may take an older release that has a wheel over a newer one that has none, while wheelgap checks the newest |
 
 **PyTorch's index.** A plain `RUN pip install NAME...` or `RUN pip install -r FILE` (`--requirement FILE`, with
-or without names; no other options), or `RUN uv pip install --system NAME...`
+or without names) accepts, after `install`, the pip flags above that are taken and ignored, such as `--no-cache-dir`,
+`--upgrade`, `--quiet`, `--progress-bar off`, `--root-user-action ignore` and `--disable-pip-version-check`, but not
+`--no-deps` or `--prefer-binary`. A `RUN uv pip install --system NAME...`
 (or with `ENV UV_SYSTEM_PYTHON=1`) with only uv's own output, cache and link options (`--no-cache`, `--link-mode`,
-`-q`), on a `RUN` that may have a cache mount, with one `--index-url` or
-`--extra-index-url` on the exact HTTPS host `download.pytorch.org` no longer stops the rest of the check. For
-example, `RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
+`-q`) is also read. For either installer, the `RUN` may have a cache mount and must have one `--index-url` or
+`--extra-index-url` on the exact HTTPS host `download.pytorch.org`. For example,
+`RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
 `unknown`, with its Dockerfile line. On a `-r FILE` line, every package in `FILE` and in the files it includes is
 `unknown` the same way. Wheelgap sends none of the names on that line to either index: even with
 `--extra-index-url`, pip or uv might choose a file from that host. A later requirement for the same name in the same
@@ -183,7 +186,7 @@ the index line. Ordinary names on other lines are still checked. This is not a c
 warns, `--json` sets
 `summary.complete` to `false`, and `--deps` refuses because the uninspected packages can change the dependency
 set. Index URLs are not printed. Other index choices, mirrors, URLs with credentials, ports, queries or fragments,
-compound commands, a `-c FILE`, a quoted or variable `FILE`, a `pylock.toml` and any other pip option on the line
+compound commands, a `-c FILE`, a quoted or variable `FILE`, a `pylock.toml` and other pip options such as `--no-deps`
 are still refused, as is a `uv pip install` line with
 `-r`, `-c`, `-U`, `--reinstall` or `--reinstall-package` (which would also replace what earlier lines installed) or
 without `--system`.
@@ -1040,6 +1043,25 @@ still installs, and doesn't use `--fail-on` or `--quiet`.
 ```console
 wheelgap lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-amd64
 wheelgap lockdown requirements.txt -p 3.12 --distro alpine --deps
+```
+
+### `--write` (with `--lockdown`) {#lockdown-write}
+
+`wheelgap lockdown --write uv.lock ...` applies a complete uv plan to the project's settings. Without `--write`,
+lockdown only prints advice. With it, an existing local `uv.toml` wins even when `pyproject.toml` also has
+`[tool.uv]`. Otherwise the command inserts the keys in `[tool.uv]` in the existing local `pyproject.toml`,
+creating the table if needed. It doesn't change `uv.lock`, preserves comments and unrelated settings, and
+validates the proposed TOML before atomically replacing the file. It names the file and the keys written;
+with `--json`, that confirmation goes to stderr and the JSON plan is unchanged.
+
+`--write` refuses inherited settings rather than editing or hiding them, and won't replace existing build
+settings, write an incomplete plan, write with missing packages or a narrowed selection of extras or groups, or
+write when offline. It also refuses a read-only or hard-linked settings file, since the file is replaced rather
+than edited in place. Use the read-only plan for pip requirements, for `--lockdown-format`, or if the settings file
+can't be edited safely. Check every target you install on before applying the plan.
+
+```console
+wheelgap lockdown --write uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-amd64
 ```
 
 ### `--lockdown-format` {#lockdown-format}

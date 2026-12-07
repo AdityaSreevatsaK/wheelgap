@@ -267,8 +267,14 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   since it installs for the distro's Python only. `--json --fix` gives the same as `build_packages` in the cell's
   [`fix`](#fix).
 - With `--json --explain --build-info`, each package gets `build_requires`: the same requirements, normalized
-  (`["maturin<2.0,>=1.9"]`), or `null` when there's no source build or no answer. When build info is off for the
-  whole run (see below), the key is left out.
+  (`["maturin<2.0,>=1.9"]`), or `null` when there's no source build or no answer. It also gets `build_needs`, keyed
+  by target label like `rejected`, for each target that builds it from source: the needs the `build needs` line
+  names, in its order (`a Rust toolchain`, `CMake and a C/C++ compiler`, `a C/C++ compiler`, `a Fortran compiler`),
+  from the requirements whose marker holds on that target (`{"musl-armv7l": ["a Rust toolchain"]}`), all of them
+  rather than only the first 50 the text line shows. An empty list means the sdist proves none of them, not that
+  the build needs nothing; `build_needs` is `null` when there's no source build or no answer. An sdist with no
+  `[build-system]` table can still have it (a Fortran compiler its `meson.build` proves) while `build_requires` is
+  `null`. When build info is off for the whole run (see below), both keys are left out.
 - **It's off by default because it downloads:** lockfiles are otherwise read without contacting the network. Only
   packages that pass [the PyPI-origin rule](how-it-works.md#pypi-origin) are read, `--online` included, so other names
   don't reach pypi.org. Nothing is read in a run with `--index-url`, `WHEELGAP_INDEX_URL` or a `PIP_*`/`UV_*` index
@@ -629,7 +635,8 @@ The kinds: `image-not-read` (`-p` and `-t` stood in for an [image wheelgap can't
 because it installs no Python packages with pip or uv (`system-packages`, `shell`, `programs`, `venv`,
 `cache-mounts`, `copy-from`, `installer-tools`), with `line` `null` and the line numbers in `lines`; `arg-unset` (an
 `ARG PIP_...` with no default, read as unset); `system-python-packages` (system package commands on `lines`
-install Python packages, which pip may keep instead of fetching a requirement); and `kept-version`
+install Python packages, which pip may keep instead of fetching a requirement); `local-project` (the
+project's own wheel and isolated build requirements are not checked for `RUN pip install .`); and `kept-version`
 (an unpinned requirement of the install on `line` that an earlier install line already put in the image, which pip
 keeps if it satisfies the requirement). The key is absent when there is
 nothing to say.

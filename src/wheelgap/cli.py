@@ -26,7 +26,7 @@ from . import notes as tracker
 from . import suggest as release_suggest
 from .api import explain_issues_urls, running_python
 from .badge import write_badge
-from .build import BuildInfo, describe, lookup_all, no_compiled_files, requires_for, shown
+from .build import BuildInfo, describe, lookup_all, needs_for, no_compiled_files, requires_for, shown
 from .check import (
     CELL,
     EXPLAIN_LIMIT,
@@ -440,6 +440,12 @@ def make_parser() -> argparse.ArgumentParser:
         help="instead of the table, print the settings that stop packages from building from source at install time "
         "(uv's no-build, pip's only-binary), naming only the packages that must still build, for one uv.lock or "
         "requirements file (also `wheelgap lockdown ...`); turns on --fix unless offline",
+    )
+    p.add_argument(
+        "--write",
+        action="store_true",
+        help="with --lockdown, write a complete uv plan into the project's uv.toml or [tool.uv]; lockdown otherwise "
+        "only prints the plan",
     )
     p.add_argument(
         "--lockdown-format",
@@ -1229,6 +1235,10 @@ def report_json(
                 info, sources = build_info.get(id(r.package)), source_targets(r, targets)
                 out["build_requires"] = (
                     [shown(q) for q in requires_for(info, sources)] if info and info.has_pyproject and sources else None
+                )
+                # By source target, what the build needs line names (#957): a Rust toolchain, a Fortran compiler...
+                out["build_needs"] = (
+                    {t.label(multi_py): needs_for(info, [t]) for t in sources} if info and sources else None
                 )
             if suggestions is not None and (found := suggestions.get(id(r.package))) is not None:
                 # --suggest: by gap target, the release it names; a target with no newer wheel is left out.
@@ -2328,6 +2338,28 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         parser.error("--lockdown and --print-gap-wheel-snippet each print their own settings: use one at a time")
     if args.lockdown_format and not args.lockdown:
         parser.error("--lockdown-format needs --lockdown")
+    if args.write:
+        if not args.lockdown:
+            parser.error("--write needs --lockdown")
+        incompatible = [
+            flag
+            for flag, used in (
+                ("--lockdown-format", args.lockdown_format),
+                ("--dockerfile", args.dockerfile),
+                ("--list-targets", args.list_targets),
+                ("--suggest-targets", args.suggest_targets is not None),
+                ("--clear-cache", args.clear_cache),
+                ("--junit", args.junit is not None),
+                ("--sarif", args.sarif is not None),
+                ("--gitlab-code-quality", args.gitlab_code_quality is not None),
+                ("--badge", args.badge is not None),
+                ("--write-constraints", args.write_constraints is not None),
+            )
+            if used
+        ]
+        if incompatible:
+            parser.error(f"--write can't be used with {', '.join(incompatible)}")
+    write_target: lockdown.WriteTarget | None = None
     if args.print_gap_wheel_snippet:
         if not args.fix:
             parser.error("--print-gap-wheel-snippet needs --fix")
@@ -2549,6 +2581,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         # offline = true is a project default, so --online on the command line wins over it.
         offline = args.offline or (config.get("offline", False) and not args.online)
         offline_how = "--offline" if args.offline else "offline = true in [tool.wheelgap]"
+        if args.write and offline:
+            raise SourceError(f"--write can't be used with {offline_how}; run without --write to see the plan")
         if args.lockdown and not offline:
             args.fix = True  # the way out for a package no setting can allow exactly
         # Quiet only changes the text output, so it can't clash with --explain when printing JSON or Markdown.
@@ -2604,6 +2638,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         read = f"{requirements}, {pyproject}" + (f", {pin_file}" if pin_file is not None else "")
                         print(
                             f"wheelgap: note: {args.dockerfile}:{install_line}: RUN uv sync reads {read}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    if requirements in inputs_report.projects:
+                        print(
+                            f"wheelgap: note: {args.dockerfile}:{install_line}: RUN pip install . reads {requirements}",
                             file=sys.stderr,
                         )
                         continue
@@ -2842,6 +2882,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 docker_kinds = {
                     req: "uv"
                     if (line, req) in uv_syncs
+                    else "pyproject"
+                    if req in inputs_report.projects
                     else "pylock"
                     if _PIP_PYLOCK_NAME_RE.fullmatch(req.name)
                     else "requirements"
@@ -2908,7 +2950,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 "(--fix alone covers the others)"
             )
         if args.lockdown:
-            lockdown.check_input(sources, args.lockdown_format)  # before any lookup, as for --print-gap-wheel-snippet
+            source = lockdown.check_input(sources, args.lockdown_format)  # before any lookup
+            if args.write:
+                write_target = lockdown.write_target(source)
         if default_platforms:
             # Nobody asked for these platforms, so a uv.lock made with [tool.uv] environments is checked on the
             # default platforms it was locked for. One it covers for some of the Pythons only stays, and is an
@@ -2956,6 +3000,11 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         if args.no_dev and args.group is None and group_names is not None:
             group_names = [name for name in group_names if canonicalize_name(name) != "dev"]
         from_cli = args.extra is not None or args.group is not None or args.all_extras or args.no_dev
+        if inputs_report.projects and (from_cli or args.only_group):
+            raise SourceError(
+                "--extra, --all-extras, --group, --only-group and --no-dev don't apply to "
+                "pip install . with --dockerfile-inputs: that install selects only direct project dependencies"
+            )
         # pyproject.toml inputs take --extra / --all-extras for [project] optional-dependencies. Configured
         # extras and groups don't apply to them; groups are selected explicitly as with pip --group.
         pyproject_sources = [s for s in sources if s.pyproject_extras is not None]
@@ -3693,6 +3742,14 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     if args.lockdown:
         try:
             lockdown_plan = lockdown.plan(sources[0], installed_rows, targets)
+            if write_target is not None:
+                if not installed_rows and not lockdown_plan.allowed:
+                    raise SourceError("--write has no packages to plan for")
+                lockdown.write_settings(lockdown_plan, sources[0], write_target)
+                if args.json:
+                    keys = ", ".join(line.partition(" = ")[0] for line in lockdown_plan.settings())
+                    table = f" ({lockdown_plan.table})" if lockdown_plan.table else ""
+                    print(f"wheelgap: wrote {keys} to {write_target.path}{table}", file=sys.stderr)
         except SourceError as e:
             print(f"wheelgap: error: {e}", file=sys.stderr)
             return input_error_json(e) if args.json else 2
@@ -3717,7 +3774,14 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             print(style.dim("No packages to check."))
             return 0
         for ln in lockdown.text_lines(
-            lockdown_plan, multi_py, fix_cells, style.bold, style.yellow, style.dim, args.lockdown_format
+            lockdown_plan,
+            multi_py,
+            fix_cells,
+            style.bold,
+            style.yellow,
+            style.dim,
+            args.lockdown_format,
+            write_target.path if write_target is not None else None,
         ):
             print(ln)
         for r in installed_rows:

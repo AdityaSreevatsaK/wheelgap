@@ -3,6 +3,11 @@
 ## Unreleased
 
 - The Claude Code plugin now has a non-blocking `PostToolUse` hook that compares changed tracked lockfiles and pinned requirements with HEAD, reports new or worsened wheel gaps for the project's targets and offers official upgrade advice when available. Both hooks share configuration and private-index safeguards and a 20-second check budget; set `WHEELGAP_POST_TOOL_USE=0` to disable the new hook. (#973, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
+- `wheelgap lockdown --write` can apply a complete uv plan to the project's `uv.toml` or `[tool.uv]` settings without reformatting unrelated TOML. It refuses unsafe or incomplete writes and leaves the file unchanged. (#976, thanks [@kunalkshah1](https://github.com/kunalkshah1))
+- The weekly accuracy benchmark's uv range check now confirms the release a Requires-Python refusal names is the one uv picks, that an older-release refusal matches an older uv pick, and counts uv finding no wheel for the range as agreeing with a `missing` answer. (#977, thanks [@GabrielVarao](https://github.com/GabrielVarao))
+- `--dockerfile-inputs` checks the direct dependencies in the copied `pyproject.toml` for `RUN pip install .` (with or without `--no-cache-dir`). The local project's own wheel and isolated build requirements aren't checked, and a `pyproject.toml` with uv settings that pip ignores (`exclude-newer`, `[tool.uv.sources]`, uv's build restrictions or index settings) is refused. (#975, thanks [@kunalkshah1](https://github.com/kunalkshah1))
+- `--dockerfile-inputs` reads `pip install` lines with the PyTorch index and supported options such as `--no-cache-dir` or `--progress-bar off`. The packages on those lines are still reported as `unknown`. (#962, thanks [@maoji-y](https://github.com/maoji-y))
+- `--explain --build-info --json` now gives each package `build_needs`: for each target that builds it from source, the needs its text `build needs` line names (`a Rust toolchain`, `CMake and a C/C++ compiler`, `a C/C++ compiler`, `a Fortran compiler`), such as `{"musl-armv7l": ["a C/C++ compiler", "a Fortran compiler"]}`, so a Fortran need found in the sdist's `meson.build` or `CMakeLists.txt` can be read without parsing the text; `null` when there's no source build or no answer (#963, thanks [@Iamgs05](https://github.com/Iamgs05))
 
 ## 0.19.0 (2026-12-06)
 
