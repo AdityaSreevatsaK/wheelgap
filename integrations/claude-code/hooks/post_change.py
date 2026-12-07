@@ -24,6 +24,18 @@ MAX_FILE = 4 * 1024 * 1024
 MAX_STATE = 64 * 1024
 GAPS = {"source", "missing"}
 PYPI = "https://pypi.org/simple"
+# A Dockerfile that installs from another index or configures one: its names may not be PyPI's.
+DOCKER_INDEX = re.compile(
+    rb"index-url|find-links|--index\b|--default-index\b|PIP_INDEX|PIP_EXTRA_INDEX|PIP_FIND_LINKS|PIP_CONFIG_FILE"
+    rb"|pip\.conf|UV_INDEX|UV_DEFAULT_INDEX|UV_EXTRA_INDEX|UV_FIND_LINKS|UV_CONFIG_FILE",
+    re.IGNORECASE,
+)
+OPT_OUT = ("0", "false", "no", "off")
+STATE_DAYS = 30
+NOT_COMPARED = (
+    "wheelgap: some targets weren't compared (the input doesn't cover them); "
+    "wheel compatibility there is not confirmed."
+)
 
 
 def git(root: Path, deadline: float, *args: str, optional: bool = False) -> bytes | None:
@@ -181,6 +193,8 @@ def safe_side(files: dict[str, bytes | None]) -> bool:
         return False
     if any(shared.index_settings(toml(files[name])) for name in ("pdm.toml", "poetry.toml")):
         return False
+    if files["Dockerfile"] is not None and DOCKER_INDEX.search(files["Dockerfile"]):
+        return False
     pipfile = toml(files["Pipfile"])
     return all(public_url(source.get("url")) for source in pipfile.get("source", []))
 
@@ -214,6 +228,10 @@ def save_state(path: Path, state: dict) -> None:
             temporary = Path(stream.name)
             stream.write(data)
         temporary.replace(path)
+        cutoff = time.time() - STATE_DAYS * 86400
+        for stale in path.parent.glob("*.json"):
+            if stale != path and stale.stat().st_mtime < cutoff:
+                stale.unlink(missing_ok=True)
     except OSError:
         pass  # caching is optional; never interfere with the edit
     finally:
@@ -246,7 +264,14 @@ def target_options(
         if discovered.get("unreadable"):
             return None
         config = shared.table(discovered.get("config", {})) | config
-        if not explicit_python and local_python and old["Dockerfile"] == new["Dockerfile"]:
+        # Only a changed .python-version replaces the Pythons found in CI and Dockerfiles; an unchanged one
+        # would hide gaps on the Pythons the project deploys and tests on.
+        if (
+            not explicit_python
+            and local_python
+            and old["Dockerfile"] == new["Dockerfile"]
+            and old[".python-version"] != new[".python-version"]
+        ):
             config["python"] = local_python
     args = shared.target_args(config)
     if not args:
@@ -291,8 +316,10 @@ def target_options(
     return args
 
 
-def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
-    """Read only proven new/source regressions, never raw output or suggested shell commands."""
+def gap_cells(report: dict, parents_checked: bool = False) -> dict[tuple[str, str, str, str], str]:
+    """Read only proven new/source regressions, never raw output or suggested shell commands. `parents_checked`:
+    --fix already holds back an upgrade a parent's requirement blocks (uv.lock only), so a dependency's upgrade
+    can be named; otherwise the hook names the packages that bring it in instead, as the pre-install hook does."""
     targets = {}
     for target in report["targets"]:
         python, platform = target["python"], target["platform"]
@@ -317,6 +344,7 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
             ):
                 continue
             version = ", ".join(versions)
+            direct = shared.table(entry.get("direct", {}))
             for label, cell in shared.table(entry["targets"]).items():
                 status = cell.get("status" if kind == "new" else "new_status")
                 if status not in GAPS or label not in targets:
@@ -325,8 +353,14 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
                     continue
                 target = targets[label]
                 line = f"{name} {version}: {status} on {target}"
+                parents = direct.get(label)
+                if parents:
+                    shown = [p for p in parents if isinstance(p, str) and len(p) <= 100 and shared.NAME.fullmatch(p)]
+                    if len(shown) != len(parents):
+                        continue  # don't report a dependency without naming what brings it in
+                    line += f" (needed by {', '.join(shown)})"
                 fix = cell.get("fix")
-                if isinstance(fix, dict):
+                if isinstance(fix, dict) and (parents_checked or not parents):
                     upgrade = fix.get("version")
                     if (
                         fix.get("kind") == "upgrade"
@@ -336,7 +370,8 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
                         and not fix.get("prerelease")
                         and not fix.get("exclude_newer")
                         and not fix.get("constraint")
-                        and not fix.get("edits")
+                        # None means a project requirement holds the release back in a way wheelgap can't name.
+                        and fix.get("edits") == []
                     ):
                         line += f"; upgrade to {upgrade} (has a wheel)"
                 cells[name, version, target, status] = line
@@ -345,7 +380,7 @@ def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
 
 def check(event: dict) -> list[str]:
     deadline = time.monotonic() + TIME_LIMIT
-    if os.environ.get("WHEELGAP_POST_TOOL_USE") == "0" or shared.tomllib is None:
+    if os.environ.get("WHEELGAP_POST_TOOL_USE", "").strip().lower() in OPT_OUT or shared.tomllib is None:
         return []
     tool = event.get("tool_name")
     cwd, session = event.get("cwd"), event.get("session_id")
@@ -402,82 +437,11 @@ def check(event: dict) -> list[str]:
     path = state_path(root, session)
     mark = fingerprint(head, new)
     previous = load_state(path)
-    if previous.get("fingerprint") == mark:
+    # A timed-out check gets one retry. Anything else is checked once per state of the files, finished or not, so a
+    # check that can't finish doesn't run again (and say so again) after every tool call.
+    retry = previous.get("retry") is True
+    if previous.get("fingerprint") == mark and not retry:
         return []
-    old = old_files(root, head, names, deadline)
-    if old == new:
-        save_state(path, {"head": head, "fingerprint": mark, "gaps": []})
-        return []
-    if not safe_side(old) or not safe_side(new):
-        return []
-    config_changed = any(old[name] != new[name] for name in CONFIG_FILES)
-    candidates = [
-        name
-        for name in inputs
-        if (config_changed or old[name] != new[name]) and old[name] is not None and new[name] is not None
-    ]
-    if not candidates or any(
-        not public_input(name, old[name]) or not public_input(name, new[name]) for name in candidates
-    ):
-        return []
-    options = target_options(root, config, old, new, deadline)
-    if options is None:
-        return []
-    cells = {}
-    incomplete = False
-    expired = False
-    with tempfile.TemporaryDirectory(prefix="wheelgap-before-") as tmp:
-        baseline = Path(tmp)
-        # Keep the old configuration beside the old input, just as the diff CLI does
-        # for REF:PATH. Do not use the changed pyproject as the old side's settings.
-        for name in CONFIG_FILES:
-            if old[name] is not None:
-                (baseline / name).write_bytes(old[name])
-        if "--dockerfile" in options:
-            options += ["--old-dockerfile", str(baseline / "Dockerfile")]
-        for name in candidates:
-            # Requirements subdirectories may carry their own config; don't ignore it.
-            if "/" in name and any((root / "requirements" / config_name).exists() for config_name in CONFIG_FILES):
-                continue
-            old_path = baseline / name
-            old_path.parent.mkdir(parents=True, exist_ok=True)
-            old_path.write_bytes(old[name])
-            args = ["diff", str(old_path), name, *options, "--json"]
-            try:
-                report = shared.query(args, root, deadline)
-                if report.get("running_python"):
-                    incomplete = True
-                    continue
-                found = gap_cells(report)
-                incomplete |= bool(report.get("unchecked") or report.get("not_compared"))
-                if found:
-                    try:
-                        enriched = gap_cells(shared.query([*args, "--fix"], root, deadline))
-                        found.update({key: enriched[key] for key in found.keys() & enriched.keys()})
-                    except subprocess.TimeoutExpired:
-                        expired = True
-                        cells.update(found)
-                        break
-                    except (OSError, ValueError, KeyError, TypeError):
-                        incomplete = True
-                cells.update(found)
-            except subprocess.TimeoutExpired:
-                expired = True
-                break
-            except (OSError, ValueError, KeyError, TypeError):
-                incomplete = True
-
-    # If inputs changed during the check, do not cache or describe a stale result.
-    if any(current_file(root, name) != data for name, data in new.items()):
-        return []
-    try:
-        if git(root, deadline, "rev-parse", "--verify", "HEAD").decode().strip() != head:
-            return []
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        # The optional fix lookup may have consumed the budget. The comparison
-        # is still evidence against its immutable baseline, not against a later HEAD.
-        timed_out = True
     prior = previous.get("gaps", []) if previous.get("head") == head else []
     seen = (
         {
@@ -488,26 +452,125 @@ def check(event: dict) -> list[str]:
         if isinstance(prior, list)
         else set()
     )
+
+    def remember(gaps: list, timed_out: bool = False) -> None:
+        save_state(path, {"head": head, "fingerprint": mark, "gaps": gaps, "retry": timed_out and not retry})
+
+    # Until a changed public input is being compared, a failure stays silent: nothing was going to be reported.
+    started = False
+    cells: dict[tuple[str, str, str, str], str] = {}
+    try:
+        old = old_files(root, head, names, deadline)
+        if old == new:
+            remember([])
+            return []
+        if not safe_side(old) or not safe_side(new):
+            remember(sorted(seen))
+            return []
+        config_changed = any(old[name] != new[name] for name in CONFIG_FILES)
+        candidates = [
+            name
+            for name in inputs
+            if (config_changed or old[name] != new[name]) and old[name] is not None and new[name] is not None
+        ]
+        if not candidates or any(
+            not public_input(name, old[name]) or not public_input(name, new[name]) for name in candidates
+        ):
+            remember(sorted(seen))
+            return []
+        started = True
+        options = target_options(root, config, old, new, deadline)
+        if options is None:
+            remember(sorted(seen))
+            return []
+        incomplete = False
+        skipped_targets = False
+        expired = False
+        with tempfile.TemporaryDirectory(prefix="wheelgap-before-") as tmp:
+            baseline = Path(tmp)
+            # Keep the old configuration beside the old input, just as the diff CLI does
+            # for REF:PATH. Do not use the changed pyproject as the old side's settings.
+            for name in CONFIG_FILES:
+                if old[name] is not None:
+                    (baseline / name).write_bytes(old[name])
+            if "--dockerfile" in options:
+                options += ["--old-dockerfile", str(baseline / "Dockerfile")]
+            for name in candidates:
+                # Requirements subdirectories may carry their own config; don't ignore it.
+                if "/" in name and any((root / "requirements" / config_name).exists() for config_name in CONFIG_FILES):
+                    continue
+                old_path = baseline / name
+                old_path.parent.mkdir(parents=True, exist_ok=True)
+                old_path.write_bytes(old[name])
+                args = ["diff", str(old_path), name, *options, "--json"]
+                parents_checked = name == "uv.lock"
+                try:
+                    report = shared.query(args, root, deadline)
+                    if report.get("running_python"):
+                        incomplete = True
+                        continue
+                    found = gap_cells(report, parents_checked)
+                    incomplete |= bool(report.get("unchecked"))
+                    skipped_targets |= bool(report.get("not_compared"))
+                    if found:
+                        # Only a regression needs the slower --fix lookup, and the gap stands without it.
+                        try:
+                            enriched = gap_cells(shared.query([*args, "--fix"], root, deadline), parents_checked)
+                            found.update({key: enriched[key] for key in found.keys() & enriched.keys()})
+                        except subprocess.TimeoutExpired:
+                            expired = True
+                            cells.update(found)
+                            break
+                        except (OSError, ValueError, KeyError, TypeError):
+                            incomplete = True
+                    cells.update(found)
+                except subprocess.TimeoutExpired:
+                    expired = True
+                    break
+                except (OSError, ValueError, KeyError, TypeError):
+                    incomplete = True
+
+        # If inputs changed during the check, do not cache or describe a stale result.
+        if any(current_file(root, name) != data for name, data in new.items()):
+            return []
+        try:
+            if git(root, deadline, "rev-parse", "--verify", "HEAD").decode().strip() != head:
+                return []
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            # The optional fix lookup may have consumed the budget. The comparison
+            # is still evidence against its immutable baseline, not against a later HEAD.
+            timed_out = True
+    except subprocess.TimeoutExpired:
+        remember(sorted(seen | cells.keys()), timed_out=True)
+        return [shared.TIMED_OUT] if started else []
+    except Exception:
+        # Advisory: never pass on details, which could quote untrusted filenames or private data.
+        remember(sorted(seen | cells.keys()))
+        return [shared.INCOMPLETE] if started else []
     fresh = [line for key, line in cells.items() if key not in seen]
     timed_out |= expired
-    incomplete |= timed_out
-    save_state(path, {"head": head, "fingerprint": None if incomplete else mark, "gaps": list(cells)})
+    # A finished check's gaps replace the old ones, so a regression that was undone can be reported again.
+    remember(sorted(seen | cells.keys()) if timed_out or incomplete else list(cells), timed_out=timed_out)
     lines = ["wheelgap: new or worsened wheel gaps compared with the checked HEAD:", *fresh[:12]] if fresh else []
     if len(fresh) > 12:
         lines.append(f"{len(fresh) - 12} more gap cells; run wheelgap diff for details.")
-    if incomplete:
-        lines.append(shared.TIMED_OUT if timed_out else shared.INCOMPLETE)
+    if timed_out:
+        lines.append(shared.TIMED_OUT)
+    elif incomplete:
+        lines.append(shared.INCOMPLETE)
+    elif skipped_targets:
+        lines.append(NOT_COMPARED)
     return lines
 
 
 def main() -> int:
     try:
         lines = check(shared.table(json.load(sys.stdin)))
-    except subprocess.TimeoutExpired:
-        lines = [shared.TIMED_OUT]
     except Exception:
-        # This is advisory; do not expose untrusted filenames, commands or private data on failure.
-        lines = [shared.INCOMPLETE]
+        # Failing before a changed input was compared (no git, a symlinked or unsupported input, too many inputs):
+        # there was nothing to report, and saying so after every tool call would only add noise.
+        lines = []
     if lines:
         print(
             json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}})

@@ -113,21 +113,31 @@ runs through Claude Code's normal permission checks: the hook never changes the 
 
 ## Check after changing dependencies
 
-The plugin's non-blocking `PostToolUse` hook checks tracked lockfiles and pinned requirements after Edit,
-Write and Bash, and watches project configuration, `.python-version` and the root Dockerfile. It compares
-with the committed input at HEAD, read into a temporary directory, not necessarily the previous tool call.
+The plugin's non-blocking `PostToolUse` hook runs after every Bash call and after Edit or Write of a lockfile,
+requirements file or project configuration (`pyproject.toml`, `uv.toml`, `.python-version`, the root Dockerfile and
+others). It compares tracked lockfiles and pinned requirements with the committed input at HEAD, read into a
+temporary directory, not necessarily the previous tool call, so its first run in a session also reports
+uncommitted changes made before the session. A configuration change re-checks every tracked input. Each run
+starts with a few quick `git` calls; wheelgap itself runs (and looks packages up) only when an input or the
+configuration differs from HEAD, and at most once per state of the files: a check that can't finish says so once,
+and after a timeout it's tried once more.
 Explicit project targets or `--suggest-targets` are used; old/new Python or Docker image comparisons are
-preserved when applicable. New or worsened gaps are reported with official upgrade advice when available.
+preserved when applicable. A changed `.python-version` replaces the Pythons found in CI and Dockerfiles for the
+comparison; an unchanged one doesn't. New or worsened gaps are reported with official upgrade advice when
+available; for a package that another one brings in, it names that package instead, except in a `uv.lock`, where
+`--fix` already leaves out an upgrade the parent's requirement blocks.
 Unchanged input fingerprints and reported gap cells are cached per project/session in
-`~/.cache/wheelgap/post-tool-use/`; no project files are changed by the hook.
+`~/.cache/wheelgap/post-tool-use/` and deleted after 30 days unused; no project files are changed by the hook.
 
 Both hooks share the same configuration and private-index refusals, `uvx --no-config wheelgap@latest`
 runner and 20-second time budget. Timeouts and incomplete checks use the same advisory messages.
 The post-change hook skips new/untracked files, missing Git/HEAD, nested projects, ambiguous sources,
-unsupported input formats and requirements with includes, alternate indexes or non-exact pins.
+unsupported input formats, requirements with includes, alternate indexes or non-exact pins, and any input when
+the root Dockerfile installs from or configures another index. It's skipped silently with a `python3` older than
+3.11.
 Supported inputs are root uv.lock, pylock.toml (including named pylocks), poetry.lock, pdm.lock, Pipfile.lock
 and pinned requirements files at the root or in requirements/. No guessed targets, no automatic fixes.
-Set `WHEELGAP_POST_TOOL_USE=0` in the hook environment to opt out. The pre-install hook is unaffected.
+Set `WHEELGAP_POST_TOOL_USE=0` (or `false`, `no`, `off`) in the hook environment to opt out. The pre-install hook is unaffected.
 
 ## A Cursor rule
 
