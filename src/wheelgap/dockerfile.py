@@ -164,10 +164,17 @@ class ImageTarget:
     # --build-arg names no global ARG declares: Docker doesn't use them in FROM.
     undeclared_args: tuple[str, ...] = field(default=(), compare=False)
     # The patch release the image tag pins, as written (3.9.1 for python:3.9.1-slim, 3.15.0a1), or None for a tag
-    # that follows X.Y (python:3.9, 3.13-slim, 3.15-rc). The check itself is for `python` at its newest patch release.
+    # that follows X.Y (python:3.9, 3.13-slim, 3.15-rc). Final patch pins are used for the check.
     python_patch: str | None = field(default=None, compare=False)
     # The image as the FROM names it, without a digest (python:3.9.1-slim), for notes that quote it.
     image: str | None = field(default=None, compare=False)
+
+    @property
+    def python_spec(self) -> str:
+        """Final patch pin, if any; pre-release image tags keep the existing minor-version check."""
+        if self.python_patch and re.fullmatch(r"\d+\.\d+\.\d+", self.python_patch):
+            return self.python_patch
+        return self.python
 
 
 _DIRECTIVE_RE = re.compile(r"^#\s*([A-Za-z]+)\s*=\s*(.+?)\s*$")
@@ -4042,7 +4049,13 @@ class _RunReader:
             version = self.venvs[self.path[1]]
         if m := _VERSIONED_RE.fullmatch(base):
             version = m.group(1)
-        if version is not None and (self.pythons is None or any(python != version for python in self.pythons)):
+        if version is not None and (
+            self.pythons is None
+            or any(
+                ".".join(python.removesuffix("t").split(".")[:2]) + ("t" if python.endswith("t") else "") != version
+                for python in self.pythons
+            )
+        ):
             checked = ", ".join(self.pythons) if self.pythons else "a Python that isn't known"
             stop(
                 f"`{shown}` installs for Python {version}, and this run checks {checked}: run pip with the image's "
@@ -5018,7 +5031,7 @@ def _dockerfile_requirements(
         base_image, base_platform, _, _, _ = _final_from(text, build_args)
         try:
             final_image = parse_image(base_image, base_platform)
-            image_python = final_image.python
+            image_python = final_image.python_spec
             windows = final_image.platform.startswith("win")
             official = _image_name(base_image) in IMAGE_NAMES
         except UnknownImageError:
@@ -5409,8 +5422,9 @@ def _dockerfile_requirements(
         if pin is not None and downloads_off:
             pin_xy = re.fullmatch(r"(\d+\.\d+)(\.\d+)?(t?)", pin)
             assert pin_xy is not None  # checked above
-            # The image's patch release isn't known, so a patch pin can't be shown to be the one uv finds in it.
-            if image_python is None or pin_xy[2] or pin_xy[1] + pin_xy[3] != image_python:
+            # A patch pin needs an exact image match; a minor pin also admits a known patch of that minor.
+            image_minor = ".".join(image_python.split(".")[:2]) if image_python else None
+            if image_python is None or (pin != image_python if pin_xy[2] else pin_xy[1] + pin_xy[3] != image_minor):
                 raise DockerfileError(
                     f"line {number}: `uv sync` gets Python {pin} from its .python-version, but downloads are off "
                     "here (--no-python-downloads, or UV_PYTHON_DOWNLOADS other than auto, automatic, true or 1), and "
