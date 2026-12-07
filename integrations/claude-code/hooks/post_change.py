@@ -27,7 +27,10 @@ PYPI = "https://pypi.org/simple"
 # A Dockerfile that installs from another index or configures one: its names may not be PyPI's.
 DOCKER_INDEX = re.compile(
     rb"index-url|find-links|--index\b|--default-index\b|PIP_INDEX|PIP_EXTRA_INDEX|PIP_FIND_LINKS|PIP_CONFIG_FILE"
-    rb"|pip\.conf|UV_INDEX|UV_DEFAULT_INDEX|UV_EXTRA_INDEX|UV_FIND_LINKS|UV_CONFIG_FILE",
+    rb"|pip\.conf|UV_INDEX|UV_DEFAULT_INDEX|UV_EXTRA_INDEX|UV_FIND_LINKS|UV_CONFIG_FILE"
+    rb"|PDM_PYPI_URL|PDM_SOURCE|POETRY_REPOSITORIES|POETRY_SOURCE|poetry\s+source\s+add"
+    # pip's short -i/-f, only before a URL: a bare -i would match `sed -i` and switch the hook off almost everywhere.
+    rb"|(?:^|\s)-[if]\s*=?\s*['\"]?[a-z][a-z0-9+.-]*://",
     re.IGNORECASE,
 )
 OPT_OUT = ("0", "false", "no", "off")
@@ -270,7 +273,10 @@ def target_options(
             not explicit_python
             and local_python
             and old["Dockerfile"] == new["Dockerfile"]
-            and old[".python-version"] != new[".python-version"]
+            and (
+                old[".python-version"] != new[".python-version"]
+                or not shared.strings(config.get("python"), shared.PYTHON)
+            )
         ):
             config["python"] = local_python
     args = shared.target_args(config)
@@ -316,10 +322,9 @@ def target_options(
     return args
 
 
-def gap_cells(report: dict, parents_checked: bool = False) -> dict[tuple[str, str, str, str], str]:
-    """Read only proven new/source regressions, never raw output or suggested shell commands. `parents_checked`:
-    --fix already holds back an upgrade a parent's requirement blocks (uv.lock only), so a dependency's upgrade
-    can be named; otherwise the hook names the packages that bring it in instead, as the pre-install hook does."""
+def gap_cells(report: dict) -> dict[tuple[str, str, str, str], str]:
+    """Read only proven new/source regressions, never raw output or suggested shell commands. For a dependency, name
+    the packages that bring it in instead of an upgrade, as the pre-install hook does: its upgrade can need theirs."""
     targets = {}
     for target in report["targets"]:
         python, platform = target["python"], target["platform"]
@@ -360,7 +365,7 @@ def gap_cells(report: dict, parents_checked: bool = False) -> dict[tuple[str, st
                         continue  # don't report a dependency without naming what brings it in
                     line += f" (needed by {', '.join(shown)})"
                 fix = cell.get("fix")
-                if isinstance(fix, dict) and (parents_checked or not parents):
+                if isinstance(fix, dict) and not parents:
                     upgrade = fix.get("version")
                     if (
                         fix.get("kind") == "upgrade"
@@ -439,7 +444,7 @@ def check(event: dict) -> list[str]:
     previous = load_state(path)
     # A timed-out check gets one retry. Anything else is checked once per state of the files, finished or not, so a
     # check that can't finish doesn't run again (and say so again) after every tool call.
-    retry = previous.get("retry") is True
+    retry = previous.get("retry") is True and previous.get("fingerprint") == mark
     if previous.get("fingerprint") == mark and not retry:
         return []
     prior = previous.get("gaps", []) if previous.get("head") == head else []
@@ -503,19 +508,18 @@ def check(event: dict) -> list[str]:
                 old_path.parent.mkdir(parents=True, exist_ok=True)
                 old_path.write_bytes(old[name])
                 args = ["diff", str(old_path), name, *options, "--json"]
-                parents_checked = name == "uv.lock"
                 try:
                     report = shared.query(args, root, deadline)
                     if report.get("running_python"):
                         incomplete = True
                         continue
-                    found = gap_cells(report, parents_checked)
+                    found = gap_cells(report)
                     incomplete |= bool(report.get("unchecked"))
                     skipped_targets |= bool(report.get("not_compared"))
                     if found:
                         # Only a regression needs the slower --fix lookup, and the gap stands without it.
                         try:
-                            enriched = gap_cells(shared.query([*args, "--fix"], root, deadline), parents_checked)
+                            enriched = gap_cells(shared.query([*args, "--fix"], root, deadline))
                             found.update({key: enriched[key] for key in found.keys() & enriched.keys()})
                         except subprocess.TimeoutExpired:
                             expired = True
@@ -542,11 +546,11 @@ def check(event: dict) -> list[str]:
             # is still evidence against its immutable baseline, not against a later HEAD.
             timed_out = True
     except subprocess.TimeoutExpired:
-        remember(sorted(seen | cells.keys()), timed_out=True)
+        remember(sorted(seen), timed_out=True)
         return [shared.TIMED_OUT] if started else []
     except Exception:
         # Advisory: never pass on details, which could quote untrusted filenames or private data.
-        remember(sorted(seen | cells.keys()))
+        remember(sorted(seen))  # gaps found but never reported must not count as seen
         return [shared.INCOMPLETE] if started else []
     fresh = [line for key, line in cells.items() if key not in seen]
     timed_out |= expired

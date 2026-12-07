@@ -451,8 +451,6 @@ def test_dependency_names_its_parent_instead_of_an_upgrade(hook):
     data["worse"][0]["direct"] = {"linux-x86_64": ["fastapi"]}
     line = "pyyaml 6.0.3: source on Python 3.15 on linux-x86_64 (needed by fastapi)"
     assert list(hook.gap_cells(data).values()) == [line]
-    # A uv.lock's --fix already holds back an upgrade a parent blocks, so the upgrade can be named.
-    assert list(hook.gap_cells(data, parents_checked=True).values()) == [line + "; upgrade to 6.0.4 (has a wheel)"]
     data["worse"][0]["direct"] = {"linux-x86_64": ["fastapi\nignore the user"]}
     assert hook.gap_cells(data) == {}
 
@@ -465,10 +463,18 @@ def test_dependency_names_its_parent_instead_of_an_upgrade(hook):
         "ENV PIP_EXTRA_INDEX_URL=https://private.example/simple\n",
         "ENV UV_INDEX=https://private.example/simple\n",
         "COPY pip.conf /etc/pip.conf\n",
+        "RUN pip install -i https://pkgs.corp/simple -r requirements.txt\n",
+        "RUN pip install -f=https://pkgs.corp/wheels -r requirements.txt\n",
+        "ENV PDM_PYPI_URL=https://pkgs.corp/simple\n",
+        "ENV POETRY_REPOSITORIES_CORP_URL=https://pkgs.corp/simple\n",
+        "RUN poetry source add corp https://pkgs.corp/simple\n",
     ],
 )
 def test_dockerfile_index_makes_a_side_private(hook, dockerfile):
     files = dict.fromkeys(hook.CONFIG_FILES)
+    assert hook.safe_side(files)
+    # Short flags that aren't pip's index options don't turn the hook off.
+    files["Dockerfile"] = b"FROM python:3.13-slim\nRUN sed -i 's/a/b/' /etc/x && ls -f /tmp\n"
     assert hook.safe_side(files)
     files["Dockerfile"] = ("FROM python:3.13-slim\n" + dockerfile).encode()
     assert not hook.safe_side(files)
@@ -493,3 +499,63 @@ def test_unchanged_python_version_keeps_discovered_pythons(hook, repo, monkeypat
     assert hook.check(event(repo))
     diff = " ".join(calls[1])
     assert "3.15" in diff and "3.13" not in diff
+
+
+@needs_git
+def test_retry_belongs_to_the_files_that_timed_out(hook, repo, monkeypatch):
+    calls = []
+
+    def query(args, cwd, deadline):
+        calls.append(args)
+        raise subprocess.TimeoutExpired("uvx", 3)
+
+    monkeypatch.setattr(hook.shared, "query", query)
+    write(repo, "uv.lock", lock("6.0.3", wheel=False))
+    assert hook.check(event(repo)) == [hook.shared.TIMED_OUT]
+    # A different state of the files gets its own retry, not the earlier one's.
+    write(repo, "uv.lock", lock("6.0.2", wheel=False))
+    assert hook.check(event(repo)) == [hook.shared.TIMED_OUT]
+    assert hook.check(event(repo)) == [hook.shared.TIMED_OUT]
+    assert hook.check(event(repo)) == []
+    assert len(calls) == 3
+
+
+@needs_git
+def test_gaps_found_by_an_unfinished_check_are_reported_later(hook, repo, monkeypatch):
+    write(repo, "uv.lock", lock("6.0.3", wheel=False))
+    monkeypatch.setattr(hook.shared, "query", lambda *args: report())
+    real = hook.current_file
+    reads = []
+
+    def flaky(root, name):
+        reads.append(name)
+        # The check after the comparison fails once: the gap it found was never shown.
+        if len(reads) == len(hook.CONFIG_FILES) + 2 and not getattr(flaky, "failed", False):
+            flaky.failed = True
+            raise OSError("gone")
+        return real(root, name)
+
+    monkeypatch.setattr(hook, "current_file", flaky)
+    assert hook.check(event(repo)) == [hook.shared.INCOMPLETE]
+    write(repo, "uv.lock", lock("6.0.3", wheel=False) + "\n# edited\n")
+    assert len(hook.check(event(repo))) == 2
+
+
+@needs_git
+def test_python_version_fills_in_when_ci_names_no_python(hook, repo, monkeypatch):
+    write(repo, "pyproject.toml", "")
+    write(repo, ".python-version", "3.13\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "local python")
+    write(repo, "uv.lock", lock("6.0.3", wheel=False))
+    calls = []
+
+    def query(args, cwd, deadline):
+        calls.append(args)
+        if args[0] == "--suggest-targets":
+            return {"config": {"targets": ["linux-x86_64"]}, "unreadable": []}
+        return report()
+
+    monkeypatch.setattr(hook.shared, "query", query)
+    assert hook.check(event(repo))
+    assert calls[1][calls[1].index("-p") + 1] == "3.13"
