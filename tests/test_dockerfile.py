@@ -223,18 +223,15 @@ def test_parse_image_still_refuses_a_tag_with_two_pre_release_parts(tag):
 
 
 @pytest.mark.parametrize("quiet", [False, True])
-def test_cli_notes_a_patch_pinned_image(tmp_path, capsys, fake_pypi, quiet):
+def test_cli_checks_a_patch_pinned_image(tmp_path, capsys, fake_pypi, quiet):
     path = tmp_path / "Dockerfile"
     path.write_text("FROM python:3.9.1-slim\n", encoding="utf-8")
     main(["purewheel", "--dockerfile", str(path), "--json", *(["--quiet"] if quiet else [])])
     captured = capsys.readouterr()
-    note = (
-        f"wheelgap: note: {path}: python:3.9.1-slim pins Python 3.9.1; wheelgap checks 3.9 at its newest patch "
-        "release, so a package that needs a later 3.9 patch isn't flagged"
-    )
-    assert (note in captured.err) is not quiet
-    targets = json.loads(captured.out)["targets"]
-    assert [(t["python"], t["platform"]) for t in targets] == [("3.9", "linux-x86_64")]  # the check is unchanged
+    assert "newest patch release" not in captured.err
+    assert json.loads(captured.out)["targets"] == [
+        {"label": "linux-x86_64", "python": "3.9", "python_patch": "3.9.1", "platform": "linux-x86_64"}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -3220,8 +3217,8 @@ def test_cli_dockerfile_inputs_uv_sync_pin_cant_share_the_run(tmp_path, capsys, 
     ) in capsys.readouterr().err
 
 
-def test_cli_dockerfile_inputs_uv_sync_pin_patch_is_noted(tmp_path, capsys, fake_pypi, fixtures):
-    """A patch pin is checked at X.Y's newest patch, as an image's patch pin is."""
+def test_cli_dockerfile_inputs_uv_sync_pin_patch_is_checked(tmp_path, capsys, fake_pypi, fixtures):
+    """The copied .python-version selects an exact patch for uv sync."""
     (tmp_path / "uv.lock").write_bytes((fixtures / "uvproj/uv.lock").read_bytes())
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
     (tmp_path / ".python-version").write_text("3.12.4\n", encoding="utf-8")
@@ -3234,7 +3231,8 @@ def test_cli_dockerfile_inputs_uv_sync_pin_patch_is_noted(tmp_path, capsys, fake
     captured = capsys.readouterr()
     out = json.loads(captured.out)
     assert [target["python"] for target in out["targets"]] == ["3.12"]
-    assert ".python-version pins Python 3.12.4; wheelgap checks 3.12 at its newest patch release" in captured.err
+    assert out["targets"][0]["python_patch"] == "3.12.4"
+    assert "newest patch release" not in captured.err
 
 
 @pytest.mark.parametrize(
