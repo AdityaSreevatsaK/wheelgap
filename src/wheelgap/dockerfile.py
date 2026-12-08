@@ -156,7 +156,8 @@ _SETUPTOOLS_REQUIRES = frozenset(
 def _setuptools_ceiling(requires: object, python: str | None) -> tuple[Version, bool, str] | None:
     """The newest setuptools pip's build isolation can install for a project whose [build-system] requires is
     `requires` (None: no [build-system] table, so pip's default, `setuptools>=40.8.0`), on the image's `python` (X.Y
-    or X.Y.Z, optionally free-threaded): (version, exclusive, why), where exclusive means just below the version (`<61` installs 60.x at most)
+    or X.Y.Z, optionally free-threaded): (version, exclusive, why),
+    where exclusive means just below the version (`<61` installs 60.x at most)
     and `why` says what sets it. pip installs the newest release the bounds in requires and the Python allow. None
     when nothing stops it below 84.2.1. Raises ValueError, with the reason, when that setuptools isn't known: the
     image's Python isn't, requires isn't a list of requirements pip reads, names setuptools by URL or with a marker,

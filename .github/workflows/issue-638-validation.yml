@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5f22b5b94c34f99adf2173ba307c767e6995ab38
+          ref: 9309428b73cf1fb5fa46a3c8705435b4771198e1
           persist-credentials: false
           fetch-depth: 2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
@@ -33,7 +33,7 @@ jobs:
       - name: Verify candidate
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "5f22b5b94c34f99adf2173ba307c767e6995ab38"
+          test "$(git rev-parse HEAD)" = "9309428b73cf1fb5fa46a3c8705435b4771198e1"
           test "$(git rev-parse HEAD^)" = "fc8ec802e30386af24cc6e0c0037aa6e1aed5f07"
       - name: Focused offline tests
         run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_python_patch.py tests/test_targets.py tests/test_pypi.py tests/test_check.py tests/test_diff.py tests/test_mcp.py tests/test_agent_pre_install.py tests/test_dockerfile.py
@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5f22b5b94c34f99adf2173ba307c767e6995ab38
+          ref: 9309428b73cf1fb5fa46a3c8705435b4771198e1
           persist-credentials: false
           fetch-depth: 2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
@@ -72,5 +72,5 @@ jobs:
           uv run --group dev pytest -q tests/test_python_patch.py -k test_requires_python_uses_exact_patch
           code=$?
           set -e
-          git checkout "5f22b5b94c34f99adf2173ba307c767e6995ab38" -- src/wheelgap/pypi.py
+          git checkout "9309428b73cf1fb5fa46a3c8705435b4771198e1" -- src/wheelgap/pypi.py
           test "$code" = 1
