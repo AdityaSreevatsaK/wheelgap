@@ -1,5 +1,6 @@
 import json
 import platform
+import re
 import shutil
 import sys
 import sysconfig
@@ -3165,8 +3166,10 @@ def _assert_matches_output_schema(data):
             "via",
             "direct",
             "issues_url",
+            "tracker_url",
             "build_requires",
             "build_needs",
+            "no_compiled_files",
             "notes",
             "build_lab",
             "bundled",
@@ -3203,6 +3206,9 @@ def _assert_matches_output_schema(data):
             assert all(names and all(isinstance(n, str) for n in names) for names in pkg["direct"].values())
         if "issues_url" in pkg:
             assert pkg["issues_url"] is None or isinstance(pkg["issues_url"], str)
+        if "tracker_url" in pkg:  # a gap's page on the tracker (#982)
+            assert re.fullmatch(r"https://wheelgap\.github\.io/tracker/p/[a-z0-9-]+/", pkg["tracker_url"])
+            assert any(s != "wheel" for s in pkg["results"].values())
         if "build_requires" in pkg:
             reqs = pkg["build_requires"]
             assert reqs is None or (isinstance(reqs, list) and all(isinstance(r, str) for r in reqs))
@@ -3210,6 +3216,9 @@ def _assert_matches_output_schema(data):
             needs = pkg["build_needs"]
             assert needs is None or (isinstance(needs, dict) and set(needs) <= set(pkg["rejected"]))
             assert all(isinstance(n, str) for ns in (needs or {}).values() for n in ns)
+        if "no_compiled_files" in pkg:  # only next to build_needs, and only for a source build
+            assert "build_needs" in pkg and pkg["no_compiled_files"] in (True, False, None)
+            assert pkg["no_compiled_files"] is None or "source" in pkg["results"].values()
         if "conda_forge" in pkg:  # a hint for some of the targets in rejected, never an empty one
             assert pkg["conda_forge"]["builds"] and set(pkg["conda_forge"]["builds"]) <= set(pkg["rejected"])
             assert all(pkg["conda_forge"]["builds"].values())
@@ -6227,7 +6236,6 @@ def test_project_exclude_newer_limits_range_resolution(fake_pypi, capsys, tmp_pa
         '"1 day and 2 hours"',
         '"5000000 days"',  # further back than uv's earliest timestamp
         '"2025-02-30"',
-        '"2025-01-01T00:00:00"',
         "123",
         "true",
         '{ timestamp = "2025-01-01T00:00:00Z", span = "P3D" }',  # uv's table form, which wheelgap doesn't read

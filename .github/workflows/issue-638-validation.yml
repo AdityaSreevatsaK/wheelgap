@@ -23,20 +23,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7858bf0035f0161ef742fa779086bd31dba17609
+          ref: 5f22b5b94c34f99adf2173ba307c767e6995ab38
           persist-credentials: false
           fetch-depth: 2
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.10"
           enable-cache: false
       - name: Verify candidate
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "7858bf0035f0161ef742fa779086bd31dba17609"
-          test "$(git rev-parse HEAD^)" = "b915fa813ef4e990e5839ef61cc2e20080f5d180"
+          test "$(git rev-parse HEAD)" = "5f22b5b94c34f99adf2173ba307c767e6995ab38"
+          test "$(git rev-parse HEAD^)" = "fc8ec802e30386af24cc6e0c0037aa6e1aed5f07"
       - name: Focused offline tests
-        run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_python_patch.py tests/test_targets.py tests/test_pypi.py tests/test_check.py tests/test_diff.py
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q tests/test_python_patch.py tests/test_targets.py tests/test_pypi.py tests/test_check.py tests/test_diff.py tests/test_mcp.py tests/test_agent_pre_install.py tests/test_dockerfile.py
       - name: Full offline regression suite
         run: uv run --python ${{ matrix.python }} --group dev pytest -q
   static:
@@ -45,10 +45,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7858bf0035f0161ef742fa779086bd31dba17609
+          ref: 5f22b5b94c34f99adf2173ba307c767e6995ab38
           persist-credentials: false
           fetch-depth: 2
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.13.10"
           enable-cache: false
@@ -67,10 +67,10 @@ jobs:
         if: always()
         shell: bash
         run: |
-          git checkout "b915fa813ef4e990e5839ef61cc2e20080f5d180" -- src/wheelgap/pypi.py
+          git checkout "fc8ec802e30386af24cc6e0c0037aa6e1aed5f07" -- src/wheelgap/pypi.py
           set +e
           uv run --group dev pytest -q tests/test_python_patch.py -k test_requires_python_uses_exact_patch
           code=$?
           set -e
-          git checkout "7858bf0035f0161ef742fa779086bd31dba17609" -- src/wheelgap/pypi.py
+          git checkout "5f22b5b94c34f99adf2173ba307c767e6995ab38" -- src/wheelgap/pypi.py
           test "$code" = 1

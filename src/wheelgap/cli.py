@@ -20,13 +20,13 @@ from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
-from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels
+from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels, pytorch
 from . import cutoff as upload_cutoffs
 from . import notes as tracker
 from . import suggest as release_suggest
 from .api import explain_issues_urls, running_python
 from .badge import write_badge
-from .build import BuildInfo, describe, lookup_all, needs_for, no_compiled_files, requires_for, shown
+from .build import BuildInfo, describe, lookup_all, needs_for, no_compiled_files_answer, requires_for, shown
 from .check import (
     CELL,
     EXPLAIN_LIMIT,
@@ -444,8 +444,8 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--write",
         action="store_true",
-        help="with --lockdown, write a complete uv plan into the project's uv.toml or [tool.uv]; lockdown otherwise "
-        "only prints the plan",
+        help="with --lockdown, write a complete plan into the project's uv.toml or [tool.uv], or into the requirements "
+        "file (its .in source if it's generated); lockdown otherwise only prints the plan",
     )
     p.add_argument(
         "--lockdown-format",
@@ -846,14 +846,19 @@ def gap_name(row: Row) -> str:
 
 
 def render_table(
-    rows: list[Row], targets: list[Target], style: Style, advisory: frozenset[Target] = frozenset()
+    rows: list[Row],
+    targets: list[Target],
+    style: Style,
+    advisory: frozenset[Target] = frozenset(),
+    pure: frozenset[int] = frozenset(),
 ) -> list[str]:
+    """`pure`: id() of the rows whose `source` cells get PURE_MARK (marked_rows), with PURE_FOOTNOTE under the table."""
     multi_py = len({t.python for t in targets}) > 1
     headers = ["package", "version"] + [heading(t, multi_py, advisory) for t in targets]
     body = []
     for r in rows:
         cells = [gap_name(r), r.package.version or "?"]
-        cells += [cell(r, t)[0] for t in targets]
+        cells += [marked_cell(r, t, pure) for t in targets]
         body.append(cells)
     widths = [max(len(h), *(len(c[i]) for c in body)) for i, h in enumerate(headers)]
 
@@ -870,7 +875,21 @@ def render_table(
     for r, cells in zip(rows, body, strict=True):
         colors = ["", "dim"] + [cell(r, t)[1] for t in targets]
         out.append(line(cells, colors))
+    if any(id(r) in pure for r in rows):
+        out.append(style.dim(PURE_FOOTNOTE))
     return out
+
+
+PURE_MARK = "*"
+PURE_FOOTNOTE = f"{PURE_MARK} no compiled-language files in the sdist"
+
+
+def marked_cell(row: Row, target: Target, pure: frozenset[int]) -> str:
+    """A table cell's text, with PURE_MARK on a `source` cell (one --explain explains) of a row in `pure`."""
+    text = cell(row, target)[0]
+    if id(row) in pure and target in source_targets(row, [target]):
+        return text + PURE_MARK
+    return text
 
 
 def gap_targets(row: Row, targets: list[Target]) -> list[Target]:
@@ -944,6 +963,35 @@ def source_targets(row: Row, targets: list[Target]) -> list[Target]:
     return [t for t in gap_targets(row, targets) if row.results[t] == Status.SOURCE]
 
 
+def sdist_answer(
+    row: Row, targets: list[Target], build_info: dict[int, BuildInfo] | None, builds: RowBuilds | None = None
+) -> bool | None:
+    """--build-info: whether this row's `source` builds are of an sdist with no compiled-language files
+    (build.no_compiled_files_answer: True only when the sdist was read and has none), False as well when the tracker's
+    build lab (only looked up with --explain --notes) failed to build it or built an extension on one of them. None
+    when not checked: no --build-info, no `source` cell, or no answer from the sdist."""
+    if build_info is None:
+        return None
+    pure = no_compiled_files_answer(build_info.get(id(row.package)), source_targets(row, targets))
+    if pure and any(b.outcome != "built" or (b.extensions or 0) > 0 for _, b in (builds or {}).get(id(row), [])):
+        return False
+    return pure
+
+
+def sdist_answers(
+    rows: list[Row], targets: list[Target], build_info: dict[int, BuildInfo] | None, builds: RowBuilds | None = None
+) -> dict[int, bool | None] | None:
+    """sdist_answer for each row, by id(), or None without --build-info."""
+    if build_info is None:
+        return None
+    return {id(r): sdist_answer(r, targets, build_info, builds) for r in rows}
+
+
+def marked_rows(answers: dict[int, bool | None] | None) -> frozenset[int]:
+    """id() of the rows sdist_answers says True for: the table's and Markdown's `source*` cells."""
+    return frozenset(i for i, answer in (answers or {}).items() if answer is True)
+
+
 def render_explain(
     rows: list[Row],
     targets: list[Target],
@@ -957,6 +1005,7 @@ def render_explain(
     published_wheels: list[gapwheels.Fill] | None = None,
     pi_wheels: dict[int, piwheels.Hint] | None = None,
     upgrades: dict[tuple[int, Target], str] | None = None,
+    tracker_urls: dict[int, str] | None = None,
 ) -> list[str]:
     """`conda_forge`: --conda-forge hints, `piwheels`: --piwheels hints, `build_info`: --build-info answers and
     `suggestions`: --suggest's, by id() of the row's package. `notes` and `builds` (the tracker's build lab results):
@@ -973,16 +1022,11 @@ def render_explain(
         info = (build_info or {}).get(id(r.package))
         sources = source_targets(r, targets)
         needs = describe(info, sources) if info and sources else None
-        lab = (builds or {}).get(id(r), [])
-        lab_targets = {t for t, _ in lab}
-        pure = bool(
-            info
-            and sources
-            and no_compiled_files(info, sources)
-            and not (needs and needs.startswith("no compiler"))
-            and not any(b.outcome != "built" or (b.extensions or 0) > 0 for _, b in lab)
-        )
+        lab_targets = {t for t, _ in (builds or {}).get(id(r), [])}
+        # "no compiler (...)" already says it for a backend that can't compile.
+        pure = sdist_answer(r, targets, build_info, builds) is True and not (needs and needs.startswith("no compiler"))
         ask = (issues_urls or {}).get(id(r.package))  # once per release, under its first gap
+        trk = (tracker_urls or {}).get(id(r.package))  # once per package, under its first gap
         gap_wheel = filled.get(id(r))  # once per release, under its first filled target
         unsure = [t for t in targets if t in r.unknown_reasons and t not in r.ignored]
         if unsure:  # a Poetry 1.x lock without its project's dependencies (#815): one reason for every such target
@@ -1019,6 +1063,9 @@ def render_explain(
             if ask:
                 out.append(f"  ask for a wheel: {ask}")
                 ask = None
+            if trk:
+                out.append(f"  tracker: {trk}")
+                trk = None
             if (upgrade := (upgrades or {}).get((id(r), t))) is not None:
                 out.append(
                     f"  upgrade: {r.package.name} {upgrade} has the wheel (an official release; see the --fix section)"
@@ -1155,6 +1202,7 @@ def report_json(
     image_unread: bool = False,
     from_log_notes: list[dict[str, str]] | None = None,
     lockdown_plan: dict[str, object] | None = None,
+    tracker_urls: dict[int, str] | None = None,
 ) -> str:
     multi_py = len({t.python for t in targets}) > 1
     gaps = [r for r in rows if not r.ok]
@@ -1167,6 +1215,8 @@ def report_json(
             "error": r.package.error,
             "results": {t.label(multi_py): r.results[t].value for t in targets},
         }
+        if (trk := (tracker_urls or {}).get(id(r.package))) is not None:
+            out["tracker_url"] = trk
         if fix_cells is not None:  # --fix: by gap target, its way out (an upgrade, a gap wheel or none)
             out["fix"] = {c.target.label(multi_py): fix.to_json(c) for c in fix_cells if c.row is r}
         if pyodide_lock and Status.BUNDLED in r.results.values():
@@ -1240,6 +1290,8 @@ def report_json(
                 out["build_needs"] = (
                     {t.label(multi_py): needs_for(info, [t]) for t in sources} if info and sources else None
                 )
+                # Whether the sdist has no compiled-language files (the table's `source*`); null when not checked.
+                out["no_compiled_files"] = sdist_answer(r, targets, build_info, builds)
             if suggestions is not None and (found := suggestions.get(id(r.package))) is not None:
                 # --suggest: by gap target, the release it names; a target with no newer wheel is left out.
                 out["suggest"] = {
@@ -1547,15 +1599,31 @@ def worst_status(row: Row) -> Status:
     return _worst_in(row.counted)
 
 
-def gap_summary(gaps: list[Row], total: int, style: Style) -> str:
+def gap_summary(gaps: list[Row], total: int, style: Style, answers: dict[int, bool | None] | None = None) -> str:
+    """`answers`: --build-info's sdist_answers. A package that builds from source has no compiled-language files when
+    every row of it that builds from source says so, and has no answer when one of them has none (and none says
+    otherwise); then the count is only a floor."""
     # Each package is counted once, under its worst status across its rows, so the parts always add up to n_gaps.
     groups = _group_rows(gaps)
     worst = [_worst_in(s for r in group for s in r.counted) for group in groups]
     n_gaps = len(groups)
     source, missing, unknown = (worst.count(s) for s in (Status.SOURCE, Status.MISSING, Status.UNKNOWN))
+    found: list[bool | None] = []  # per package that builds from source
+    for group, w in zip(groups, worst, strict=True):
+        if w == Status.SOURCE and answers is not None:
+            said = [answers.get(id(r)) for r in group if Status.SOURCE in r.counted]
+            found.append(False if False in said else None if None in said else True)
+    n_pure, n_open = found.count(True), found.count(None)
     parts = []
     if source:
-        parts.append(style.yellow(f"{source} will build from source"))
+        pure_part = ""  # nothing to claim without --build-info, or when no sdist read has none
+        if n_pure and n_open:  # some weren't read or gave no answer: any of them may have none too
+            pure_part = (
+                f" (at least {n_pure} of them with no compiled-language files in the sdist; {n_open} with no answer)"
+            )
+        elif n_pure:
+            pure_part = f" ({'' if source == 1 else f'{n_pure} of them '}with no compiled-language files in the sdist)"
+        parts.append(style.yellow(f"{source} will build from source{pure_part}"))
     if missing:
         parts.append(style.red(f"{missing} can't install at all"))
     if unknown:
@@ -1654,6 +1722,7 @@ def render_markdown(
     pi_wheels: dict[int, piwheels.Hint] | None = None,
     fix_hint: str | None = None,
     not_covered: list[str] | None = None,
+    tracker_urls: dict[int, str] | None = None,
 ) -> list[str]:
     """The same report as the text output, as GitHub-flavoured Markdown (for a job summary or a PR comment).
     `not_covered` says what a --dockerfile-inputs answer doesn't cover (dockerfile_qualifiers): the headline then
@@ -1662,6 +1731,8 @@ def render_markdown(
     gaps = [r for r in rows if not r.ok]
     total_pkgs = len(_group_rows(rows))
     gap_pkgs = len(_group_rows(gaps))
+    answers = sdist_answers(gaps, targets, build_info, builds)  # --build-info's answers
+    pure = marked_rows(answers)  # the `source*` rows
     n_t = len(targets)
     not_seen = "".join(f"; {qualifier}" for qualifier in not_covered or ())
     if gaps:
@@ -1695,9 +1766,14 @@ def render_markdown(
         out.append("| " + " | ".join(_md(h) for h in headers) + " |")
         out.append("| " + " | ".join("---" for _ in headers) + " |")
         for r in shown:
-            cells = [gap_name(r), r.package.version or "?"] + [cell(r, t)[0] for t in targets]
-            out.append("| " + " | ".join(_md(c) for c in cells) + " |")
+            pkg_cell = _md(gap_name(r))
+            if (trk := (tracker_urls or {}).get(id(r.package))) is not None:
+                pkg_cell = f"[{pkg_cell}]({trk})"
+            cells = [pkg_cell, _md(r.package.version or "?")] + [_md(marked_cell(r, t, pure)) for t in targets]
+            out.append("| " + " | ".join(cells) + " |")
         out.append("")
+        if any(id(r) in pure for r in shown):
+            out += [_md(PURE_FOOTNOTE), ""]
         hidden = [] if args.all else [r for r in rows if r.ok]
         if hidden:
             out += [f"{hidden_line(hidden, shown)} (`--all` to show).", ""]
@@ -1707,7 +1783,7 @@ def render_markdown(
         if per_target:
             out += [f"- {_md(head)}: {text}" for head, text in per_target]
             out.append("")
-        out += [gap_summary(gaps, total_pkgs, plain), ""]
+        out += [gap_summary(gaps, total_pkgs, plain, answers), ""]
         if blocking := blocking_newer_python(rows, targets):
             out += [_md(blocking_line(blocking)), ""]
         if line := advisory_line(rows, targets, advisory):
@@ -1899,11 +1975,33 @@ def refuse_pyodide_url(spec: str, how: str = "--offline") -> None:
         raise PyodideLockError(f"{how}: {spec} would be downloaded; save it and pass its path, or {undo_offline(how)}")
 
 
-def mark_pytorch_packages(source: Source, dockerfile: str, lines: dict[str, int]) -> None:
-    """Leave unknown rows out of both normal lookups and rechecks of locked files."""
+def mark_pytorch_packages(
+    source: Source,
+    dockerfile: str,
+    lines: dict[str, int],
+    *,
+    urls: dict[int, str] | None = None,
+    listings: dict[str, frozenset[str] | None] | None = None,
+    offline: bool = False,
+    read_cache: bool = True,
+    write_cache: bool = True,
+) -> None:
+    """Leave unknown rows out of both normal lookups and rechecks of locked files. `urls` (#958) maps each
+    --extra-index-url line to its PyTorch index URL (a --index-url line has none: pip and uv look nowhere else, so
+    every name stays unknown): one request per index (cached unless `read_cache` is False, skipped with --offline)
+    reads the names the index serves, and a name it doesn't serve is checked on PyPI as usual instead of staying
+    unknown. `listings` holds each index's names for the whole run (None: unread), so a run asks once per index. A
+    listing that can't be read leaves every name on the line unknown, as before."""
+    if listings is None:
+        listings = {}
     for pkg in source.packages:
         if pkg.skip or (line := lines.get(pkg.key)) is None:
             continue
+        url = urls.get(line) if urls else None
+        if url is not None and url not in listings:
+            listings[url] = pytorch.listing(url, read_cache=read_cache, write_cache=write_cache, offline=offline)
+        if url is not None and (served := listings[url]) is not None and pkg.key not in served:
+            continue  # the PyTorch index doesn't serve this name, so pip takes it from PyPI: check it there
         pkg.error = f"{dockerfile}:{line}: this package may come from {PYTORCH_INDEX}, an index wheelgap doesn't read"
         pkg.files = None
         pkg.registry = None
@@ -1954,6 +2052,18 @@ def note_prefer_binary(sources: list[Source]) -> None:
 
 def _option_list(options: list[str]) -> str:
     return options[0] if len(options) == 1 else f"{', '.join(options[:-1])} and {options[-1]}"
+
+
+def drop_mirror_index_options(source: Source) -> None:
+    """Forget the --index-url lines of a file a uv install in a Dockerfile read as a listed PyPI mirror
+    (InputsReport.mirror_files): its packages were checked on PyPI because the mirror serves PyPI's files, so the
+    note_index_options note would contradict the mirror's own note. uv refuses every other index option there."""
+    source.index_options = [option for option in source.index_options if option != "--index-url"]
+    source.line_index_options = [
+        (setter, kept)
+        for setter, options in source.line_index_options
+        if (kept := [option for option in options if option != "--index-url"])
+    ]
 
 
 def note_index_options(sources: list[Source]) -> None:
@@ -2642,8 +2752,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         )
                         continue
                     if requirements in inputs_report.projects:
+                        installed = inputs_report.project_installs[requirements]
                         print(
-                            f"wheelgap: note: {args.dockerfile}:{install_line}: RUN pip install . reads {requirements}",
+                            f"wheelgap: note: {args.dockerfile}:{install_line}: RUN {installed} reads {requirements}",
                             file=sys.stderr,
                         )
                         continue
@@ -2904,9 +3015,24 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     if args.inputs
                     else []
                 )
+                pytorch_listings: dict[str, frozenset[str] | None] = {}  # #958: each index's names
                 for source in sources:
+                    if source.path is not None and source.path in inputs_report.projects:
+                        # `pip install .[dev]`: the extras the project provides that its install lines ask for.
+                        select_pyproject_extras(source, inputs_report.projects[source.path], False)
                     if source.path is not None and (pytorch := inputs_report.pytorch_files.get(source.path)):
-                        mark_pytorch_packages(source, args.dockerfile, pytorch)
+                        mark_pytorch_packages(
+                            source,
+                            args.dockerfile,
+                            pytorch,
+                            urls=inputs_report.pytorch_urls,
+                            listings=pytorch_listings,
+                            offline=offline,
+                            read_cache=not (args.no_cache or args.online),
+                            write_cache=not args.no_cache,
+                        )
+                    if source.path in inputs_report.mirror_files:
+                        drop_mirror_index_options(source)
                 for (named_line, named_texts, by_uv), line_files in zip(
                     inputs_report.named, inputs_report.named_files, strict=True
                 ):
@@ -2919,7 +3045,18 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                             named.packages.append(requirement_to_package(text, named.label))
                             named.specs.append(text)
                     if pytorch := inputs_report.pytorch_named.get(named_line):
-                        mark_pytorch_packages(named, args.dockerfile, pytorch)
+                        mark_pytorch_packages(
+                            named,
+                            args.dockerfile,
+                            pytorch,
+                            urls=inputs_report.pytorch_urls,
+                            listings=pytorch_listings,
+                            offline=offline,
+                            read_cache=not (args.no_cache or args.online),
+                            write_cache=not args.no_cache,
+                        )
+                    if any(file in inputs_report.mirror_files for file in line_files):
+                        drop_mirror_index_options(named)
                     sources.append(named)
                     if by_uv:
                         uv_named.add(id(named))
@@ -2932,6 +3069,15 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                             f"wheelgap: note: {named.label}: RUN {installer} names {len(loose)} unpinned {noun} "
                             f"({listed}), so the newest matching release was checked; pin them to check what "
                             "you install",
+                            file=sys.stderr,
+                        )
+                if not quiet:
+                    for unread in (index for index, names in pytorch_listings.items() if names is None):
+                        first = min(n for n, index in inputs_report.pytorch_urls.items() if index == unread)
+                        why = "--offline reads no index" if offline else "it couldn't be read"
+                        print(
+                            f"wheelgap: note: {args.dockerfile}:{first}: the list of names PyTorch's index serves "
+                            f"wasn't read ({why}), so every package that line may install is unknown",
                             file=sys.stderr,
                         )
             else:
@@ -3003,7 +3149,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         if inputs_report.projects and (from_cli or args.only_group):
             raise SourceError(
                 "--extra, --all-extras, --group, --only-group and --no-dev don't apply to "
-                "pip install . with --dockerfile-inputs: that install selects only direct project dependencies"
+                "pip install . with --dockerfile-inputs: the install line picks the project's extras"
             )
         # pyproject.toml inputs take --extra / --all-extras for [project] optional-dependencies. Configured
         # extras and groups don't apply to them; groups are selected explicitly as with pip --group.
@@ -3442,6 +3588,23 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     index_how = "--index-url" if args.index_url is not None else "index-url in [tool.wheelgap]"
     notes_off = offline_how if offline else (index_how if elsewhere == "--index-url" else elsewhere)
     source_of = {id(p): s for s in sources for original in s.packages for p in original.variants}
+    # Each gap package's tracker page, for --explain's reasons, --json (tracker_url) and --markdown (#982). Only for
+    # names known to be PyPI's (tracker.may_send, as for --notes) that the tracker's package list has a page for, and
+    # never offline or from another index. Reading the list sends no package names.
+    tracker_urls: dict[int, str] = {}
+    if gaps and not notes_off and (args.explain or args.json or args.markdown):
+        private = origin.private_names(sources, simple_index=index_url)
+        linkable = [
+            r
+            for r in gaps
+            if gap_targets(r, targets)
+            and (src := source_of.get(id(r.package))) is not None
+            and tracker.may_send(r.package, src, private=private)
+        ]
+        tracked = tracker.load_packages(**cached) if linkable else frozenset()
+        for r in linkable:
+            if (url := tracker.tracker_url(r.package, source_of.get(id(r.package)), tracked, private)) is not None:
+                tracker_urls[id(r.package)] = url
     if args.explain and notes_asked and notes_off and not quiet:
         print(
             f"wheelgap: note: the tracker's notes are off with {notes_off}, so no package names leave for "
@@ -3749,7 +3912,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 if args.json:
                     keys = ", ".join(line.partition(" = ")[0] for line in lockdown_plan.settings())
                     table = f" ({lockdown_plan.table})" if lockdown_plan.table else ""
+                    if write_target.compiled is not None:
+                        table = f" (the source {write_target.compiled.name} is compiled from)"
                     print(f"wheelgap: wrote {keys} to {write_target.path}{table}", file=sys.stderr)
+                    if compiled := lockdown.compile_note(write_target, lockdown_plan):
+                        level = "warning" if compiled[1] else "note"
+                        print(f"wheelgap: {level}: {compiled[0]}", file=sys.stderr)
         except SourceError as e:
             print(f"wheelgap: error: {e}", file=sys.stderr)
             return input_error_json(e) if args.json else 2
@@ -3781,7 +3949,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             style.yellow,
             style.dim,
             args.lockdown_format,
-            write_target.path if write_target is not None else None,
+            write_target,
         ):
             print(ln)
         for r in installed_rows:
@@ -3849,6 +4017,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 else lockdown.to_json(
                     lockdown_plan, len({t.python for t in targets}) > 1, fix_cells, args.lockdown_format
                 ),
+                tracker_urls=tracker_urls,
             )
         )
         return code
@@ -3878,6 +4047,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         pi_wheels=pi_wheels,
                         fix_hint=fix_hint,
                         not_covered=not_covered,
+                        tracker_urls=tracker_urls,
                     ),
                     *fix.markdown_lines(fix_cells or [], multi_py, unlooked, fix_issues),
                     *gapwheels.markdown_lines(
@@ -3900,9 +4070,11 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ),
     ]
     total_pkgs = len(_group_rows(rows))
+    answers = sdist_answers(gaps, targets, build_info, row_builds)  # --build-info's answers
+    pure = marked_rows(answers)  # the `source*` rows
     if quiet:
         if gaps:
-            print(gap_summary(gaps, total_pkgs, style))
+            print(gap_summary(gaps, total_pkgs, style, answers))
             print("gaps: " + ", ".join(group[0].package.name for group in _group_rows(gaps)))
             if blocking := blocking_newer_python(rows, targets):
                 print(blocking_line(blocking))
@@ -3937,7 +4109,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
 
     shown = rows if args.all else gaps
     if shown:
-        for ln in render_table(shown, targets, style, advisory):
+        for ln in render_table(shown, targets, style, advisory, pure):
             print(ln)
         print()
         hidden = [] if args.all else [r for r in rows if r.ok]
@@ -3961,6 +4133,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 upgrades={
                     (id(c.row), c.target): c.version for c in fix_cells or [] if c.kind == fix.UPGRADE and c.version
                 },
+                tracker_urls=tracker_urls,
             ):
                 print(ln)
 
@@ -4011,7 +4184,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
 
     for line in target_lines(gaps, targets, style, advisory):
         print(line)
-    print(gap_summary(gaps, total_pkgs, style))
+    print(gap_summary(gaps, total_pkgs, style, answers))
     if dropped:
         for label, version in dropped.items():
             print(f"{label}: {version} had a wheel, this release has none")

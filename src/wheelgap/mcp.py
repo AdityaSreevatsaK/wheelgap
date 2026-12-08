@@ -262,8 +262,9 @@ TOOLS: list[dict[str, Any]] = [
             "each gap target) and its own suggest and last_with_wheel (not checked against what the rest of the "
             "tree requires: via shows who pulls it in), plus issues_url with explain: true; "
             "dependencies_checked counts the other packages checked, and ok is true only if nothing in the tree has "
-            "a gap. A tree that can't be settled without a backtracking resolver is an "
-            "error, as on the command line. " + _STATUS_HELP
+            "a gap. With build_info: true, no_compiled_files says whether the sdist the source targets build from "
+            "has no compiled-language files, as wheelgap --json --explain --build-info does. A tree that can't be "
+            "settled without a backtracking resolver is an error, as on the command line. " + _STATUS_HELP
         ),
         "inputSchema": {
             "type": "object",
@@ -288,6 +289,15 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Also check everything the package installs (its dependency tree, resolved from "
                     "PyPI for each target, as --deps does) and return dependency_gaps. Default: false.",
+                },
+                "build_info": {
+                    "type": "boolean",
+                    "description": "Also return no_compiled_files: download the package's sdist from PyPI (as "
+                    "wheelgap --build-info does) when some target builds from source, and say whether it has no "
+                    "compiled-language files in the sdist (true), has some or may compile (false), or has no answer "
+                    "(null: no source target, another index, an sdist that couldn't be downloaded or read, was "
+                    "refused, was over a size limit or was a .zip, a pass that was unsure, or an sdist with no "
+                    "[build-system] table that doesn't plainly have no compiled-language files). Default: false.",
                 },
             },
             "required": ["name"],
@@ -864,6 +874,7 @@ def _check_package(args: dict[str, Any]) -> dict[str, Any]:
     _check_keys("check_package", args)
     explain = _flag(args, "explain")
     dependencies = _flag(args, "dependencies")
+    want_build = _flag(args, "build_info")
     name = (_string(args, "name", required=True) or "").strip()
     if not _NAME_RE.fullmatch(name):
         raise ToolError(f"{name!r} isn't a package name: pass the name alone, and an exact version as 'version'")
@@ -944,8 +955,24 @@ def _check_package(args: dict[str, Any]) -> dict[str, Any]:
             for k, v in _way_out(ways[id(r)]).items():
                 merged[k].update(v)
         out.update(merged)
+    if want_build:
+        out["no_compiled_files"] = _no_compiled_files_answer(asked)
     out["assumes"] = _VERSION_DEFAULTS | versions
     return out
+
+
+def _no_compiled_files_answer(asked: list[Result]) -> bool | None:
+    """check_package's no_compiled_files, as --json's: over every release the package resolved to that builds from
+    source somewhere, False if one isn't pure, else None if one wasn't read, else True. None when none builds."""
+    infos = _build_infos(asked)
+    answers = [
+        build.no_compiled_files_answer(infos.get(id(r)), sources)
+        for r in asked
+        if (sources := [t for t, s in r.statuses.items() if s is Status.SOURCE])
+    ]
+    if not answers or None in answers:
+        return False if False in answers else None
+    return all(answers)
 
 
 def _check_lockfile(args: dict[str, Any], *, lockfile: bool = True) -> dict[str, Any]:

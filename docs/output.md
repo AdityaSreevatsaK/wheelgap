@@ -161,11 +161,17 @@ psycopg2 2.9.10: note from the wheelgap tracker for linux-x86_64 (alternative, c
   sets it), plus the `targets` (labels, like
   `rejected`'s keys) it covers. `--markdown` puts them in the collapsed section with the rejected wheels, as plain
   text.
+- **`tracker_url`**: a package with a gap that has a page on the [coverage tracker](https://wheelgap.github.io/tracker/)
+  gets its address (`https://wheelgap.github.io/tracker/p/NAME/`) in `--json`, as a link in `--markdown`, and as a
+  `tracker:` line under `--explain`. To know which packages have a page, wheelgap reads the tracker's
+  `data/packages.json` once: one GET of a static file that sends no package names, cached for 24 hours, tried once with a
+  5-second limit, and skipped with `--offline`, `--index-url` or a `WHEELGAP_INDEX_URL` mirror. Only names that pass
+  [the PyPI-origin rule](how-it-works.md#pypi-origin) get a link, and the plain table makes no request.
 - Notes come from a public repository, so treat their text as plain text, not markup. wheelgap shows only notes in the
   tracker's published format, as strictly as the tracker's own checker reads it, and drops any whose text or links
   could pass for a GitHub Actions workflow command (`##[`, or a word starting with `::`).
 - **It sends the names of packages with gaps to wheelgap.github.io** (one small file per package), which is why it's
-  opt-in: `--explain` on a lockfile otherwise makes no requests. When there's a package it could look up, `--explain`
+  opt-in: apart from the tracker's package list (below), `--explain` on a lockfile otherwise makes no requests. When there's a package it could look up, `--explain`
   says so in one dim line on stderr (not with `-q`). Only names that pass
   [the PyPI-origin rule](how-it-works.md#pypi-origin) are sent, and nothing at all with `--offline`, `--index-url` or a
   `WHEELGAP_INDEX_URL` mirror; `--notes` then says on stderr that notes are off.
@@ -240,6 +246,28 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   --build-info` also notes `no compiled-language files in the sdist`
   unless `--notes` already has a build lab verdict or `no compiler` already applies. A `.zip` or refused sdist says
   nothing, and `source` stays `source`.
+- Such a package's `source` cells are marked `source*` in the table, with one footnote under it, and the summary
+  counts them among the packages that build from source (a package counts when every release of it that builds
+  from source is marked). When some of those packages have no answer (their sdist wasn't read, or the pass was
+  unsure), the count is only a floor and says so:
+
+  ```text
+  package    version  linux-x86_64  win-amd64
+  docopt     0.6.2    ● source      ● source
+  jieba      0.42.1   ● source*     ● source*
+  webrtcvad  2.0.10   ● source      ● source
+  * no compiled-language files in the sdist
+
+  3 of 3 packages have gaps: 3 will build from source (at least 1 of them with no compiled-language files in the sdist; 2 with no answer).
+  ```
+
+  `--markdown` shows the same mark and footnote. A package is marked only when `--build-info` read its sdist: not
+  without `--build-info`, nor when the download failed, the sdist was refused, too big or a `.zip`, nor on an ignored
+  target or an `unknown` cell, nor when the build lab has a result for it that failed or built an extension module.
+  Build lab results are only looked up with `--explain --notes`, so only then can they take the mark away: with
+  `--fix --build-info` alone, the mark is the sdist's answer only. The mark changes no status, `--fail-on`, exit code or annotation, and it doesn't mean the build needs no
+  compiler: a build requirement can still compile. (`docopt` isn't marked: its `setup.py` does more than wheelgap
+  reads as plain.)
 - With `--fix`, a gap with no fix on a Linux target that builds from source also says which distro packages provide
   those needs (only a Rust toolchain, CMake, a C/C++ compiler and a Fortran compiler are mapped, and a Fortran
   compiler comes with a C/C++ compiler, since f2py's wrappers are C; `--explain` isn't needed for this):
@@ -274,7 +302,12 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   rather than only the first 50 the text line shows. An empty list means the sdist proves none of them, not that
   the build needs nothing; `build_needs` is `null` when there's no source build or no answer. An sdist with no
   `[build-system]` table can still have it (a Fortran compiler its `meson.build` proves) while `build_requires` is
-  `null`. When build info is off for the whole run (see below), both keys are left out.
+  `null`. It also gets `no_compiled_files`: `true` for a package the table marks `source*`, `false` when its sdist
+  was read and that can't be said (compiled-language files, an extension, a backend or build requirement that
+  may compile, or, with `--notes`, a build lab result against it), and `null` when there's no source build or no answer (the sdist
+  wasn't read, or was refused, over a limit or a `.zip`, or the pass was unsure). An sdist with no `[build-system]`
+  table gives an answer only when it plainly has no compiled-language files, so such an sdist with compiled files is
+  `null`, not `false`. When build info is off for the whole run (see below), all three keys are left out.
 - **It's off by default because it downloads:** lockfiles are otherwise read without contacting the network. Only
   packages that pass [the PyPI-origin rule](how-it-works.md#pypi-origin) are read, `--online` included, so other names
   don't reach pypi.org. Nothing is read in a run with `--index-url`, `WHEELGAP_INDEX_URL` or a `PIP_*`/`UV_*` index
@@ -636,7 +669,8 @@ because it installs no Python packages with pip or uv (`system-packages`, `shell
 `cache-mounts`, `copy-from`, `installer-tools`), with `line` `null` and the line numbers in `lines`; `arg-unset` (an
 `ARG PIP_...` with no default, read as unset); `system-python-packages` (system package commands on `lines`
 install Python packages, which pip may keep instead of fetching a requirement); `local-project` (the
-project's own wheel and isolated build requirements are not checked for `RUN pip install .`); and `kept-version`
+project's own wheel and isolated build requirements are not checked for `RUN pip install .` and its other forms); and
+`kept-version`
 (an unpinned requirement of the install on `line` that an earlier install line already put in the image, which pip
 keeps if it satisfies the requirement). The key is absent when there is
 nothing to say.

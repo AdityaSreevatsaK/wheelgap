@@ -111,6 +111,35 @@ Clean checks are silent. Target discovery and the dependency check share a 20-se
 hook reports only that it did not finish, never that the dependencies are compatible. The install still
 runs through Claude Code's normal permission checks: the hook never changes the command or blocks it.
 
+## Check after changing dependencies
+
+The plugin's non-blocking `PostToolUse` hook runs after every Bash call and after Edit or Write of a lockfile,
+requirements file or project configuration (`pyproject.toml`, `uv.toml`, `.python-version`, the root Dockerfile and
+others). It compares tracked lockfiles and pinned requirements with the committed input at HEAD, read into a
+temporary directory, not necessarily the previous tool call, so its first run in a session also reports
+uncommitted changes made before the session. A configuration change re-checks every tracked input. Each run
+starts with a few quick `git` calls; wheelgap itself runs (and looks packages up) only when an input or the
+configuration differs from HEAD, and at most once per state of the files: a check that can't finish says so once,
+and after a timeout it's tried once more.
+Explicit project targets or `--suggest-targets` are used; old/new Python or Docker image comparisons are
+preserved when applicable. A changed `.python-version` replaces the Pythons found in CI and Dockerfiles for the
+comparison; an unchanged one doesn't. New or worsened gaps are reported with official upgrade advice when
+available; for a package that another one brings in, it names that package instead, since the upgrade can need
+that package's too.
+Unchanged input fingerprints and reported gap cells are cached per project/session in
+`~/.cache/wheelgap/post-tool-use/` and deleted after 30 days unused; no project files are changed by the hook.
+
+Both hooks share the same configuration and private-index refusals, `uvx --no-config wheelgap@latest`
+runner and 20-second time budget. Timeouts and incomplete checks use the same advisory messages.
+The post-change hook skips new/untracked files, missing Git/HEAD, nested projects, ambiguous sources,
+unsupported input formats, requirements with includes, alternate indexes or non-exact pins, and any input when
+the root Dockerfile installs from or configures another index (PyTorch's `--extra-index-url` included). It's also
+skipped silently with more than 32 tracked inputs, an input over 4 MB or behind a symlink, no `git`, or a
+`python3` older than 3.11.
+Supported inputs are root uv.lock, pylock.toml (including named pylocks), poetry.lock, pdm.lock, Pipfile.lock
+and pinned requirements files at the root or in requirements/. No guessed targets, no automatic fixes.
+Set `WHEELGAP_POST_TOOL_USE=0` (or `false`, `no`, `off`) in the hook environment to opt out. The pre-install hook is unaffected.
+
 ## A Cursor rule
 
 For a Cursor project rule instead, copy
@@ -126,7 +155,8 @@ wheelgap as a tool, with no shell access needed:
 claude mcp add wheelgap -- uvx --from wheelgap wheelgap-mcp
 ```
 
-[MCP server](mcp.md) has its tools and the setup for Claude Code, Cursor, VS Code, Codex and Claude Desktop.
+[MCP server](mcp.md) has its tools and the setup for Claude Code, Cursor, VS Code, Codex, Claude Desktop, Goose and Gemini CLI.
+For Gemini CLI, from wheelgap 0.20.0, `gemini extensions install https://github.com/wheelgap/wheelgap` adds the server and when-to-use guidance in one step (until then, the [MCP guide](mcp.md#gemini-cli) has the `settings.json` snippet).
 
 ## Prevent source builds
 

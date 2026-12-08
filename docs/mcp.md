@@ -49,7 +49,8 @@ the command line. `list_targets` and `suggest_targets` contact nothing. Like whe
   This checks the selected project input, not every Dockerfile install.
 - `check_package`: one package, the latest release or a given version, on each
   target. `explain: true` adds why each target with a gap can't use its
-  wheels, and `dependencies: true` checks what it installs too. The response's
+  wheels, `dependencies: true` checks what it installs too, and `build_info: true`
+  adds `no_compiled_files`, as `--json --explain --build-info` does. The response's
   `assumes` includes the platform version floors used for the check.
 - `check_lockfile`: the same answer as `wheelgap PATH --json`, `[tool.wheelgap]`
   settings included: the packages with gaps, the ones it skipped (git, path and
@@ -206,6 +207,7 @@ for `check_dist` the nearest folder above the dist folder with a
 | `pyodide_lock` | string | none | Absolute path or https URL of a Pyodide release's `pyodide-lock.json`, so packages that release ships itself count as 'bundled' on pyodide targets for its Python. |
 | `explain` | boolean | `false` | Also return `rejected` (and `via`, always empty for one package) and `issues_url` (the package's issue tracker from PyPI metadata): why each source or missing target can't use the published wheels. |
 | `dependencies` | boolean | `false` | Also check everything the package installs (its dependency tree, resolved from PyPI for each target, as `--deps` does) and return `dependency_gaps`. |
+| `build_info` | boolean | `false` | Also return `no_compiled_files`: download the package's sdist from PyPI (as `--build-info` does) when some target builds from source, and say whether it has no compiled-language files (`true`), has some or may compile (`false`), or has no answer (`null`: no source target, another index, an sdist that couldn't be downloaded or read, was refused, was over a size limit or was a `.zip`, a pass that was unsure, or an sdist with no `[build-system]` table that doesn't plainly have no compiled-language files). |
 
 #### `check_lockfile`
 
@@ -495,6 +497,34 @@ Start a new Goose session and ask it to call the wheelgap `list_targets` tool.
 It should return supported platform names and version defaults without a
 package lookup. If Goose can't find `uvx`, use the absolute path to the
 executable in `cmd`. Docs: [Goose extensions](https://goose-docs.ai/docs/getting-started/using-extensions/).
+
+## Gemini CLI
+
+From wheelgap 0.20.0, install it as a Gemini CLI extension:
+
+```bash
+gemini extensions install https://github.com/wheelgap/wheelgap
+```
+
+Gemini CLI installs an extension from the repository's latest release, and 0.19.0 doesn't have the extension
+file yet, so until 0.20.0 is out, use the `settings.json` snippet below.
+
+That adds the MCP server (started with `uvx --from wheelgap wheelgap-mcp`) and a short context file telling
+Gemini when to call it. Restart Gemini CLI and run `/mcp` to see the wheelgap tools listed. To add only the
+server instead, put it under `mcpServers` in `~/.gemini/settings.json` (or a project's `.gemini/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "wheelgap": {
+      "command": "uvx",
+      "args": ["--from", "wheelgap", "wheelgap-mcp"]
+    }
+  }
+}
+```
+
+Docs: [Gemini CLI extensions](https://geminicli.com/docs/extensions/).
 
 ## Try it
 
