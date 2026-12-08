@@ -539,8 +539,15 @@ def build_targets(
     plats = resolve_platforms(platforms) or list(DEFAULT_PLATFORMS)
 
     pys = list(dict.fromkeys(parse_python_pin(p) for item in pythons for p in item.split(",") if p.strip()))
-    if len({(ma, mi, ft) for ma, mi, ft, _ in pys}) != len(pys):
-        raise TargetError("choose one patch version per Python minor and ABI; target labels would collide")
+    first: dict[tuple[int, int, bool], str] = {}
+    for ma, mi, ft, patch in pys:
+        shown = f"{patch or f'{ma}.{mi}'}{'t' * ft}"
+        if (key := (ma, mi, ft)) in first:
+            raise TargetError(
+                f"Python {first[key]} and {shown} would both be checked as {ma}.{mi}{'t' * ft}: choose one patch "
+                "release per Python version (target labels would collide)"
+            )
+        first[key] = shown
     if not pys:
         raise TargetError("no Python version given (-p is empty)")
     versions = dict(

@@ -87,6 +87,12 @@ def test_same_label_different_pins_refused(versions):
         build_targets(versions, [PLATFORM])
 
 
+def test_same_label_refusal_names_both_versions():
+    with pytest.raises(TargetError) as e:
+        build_targets(["3.9.1,3.9.2"], [PLATFORM])
+    assert str(e.value).startswith("Python 3.9.1 and 3.9.2 would both be checked as 3.9: choose one patch release")
+
+
 def test_same_pin_deduplicated_and_abi_distinct():
     targets = build_targets(["3.14.0,3.14.0", "3.14.1t"], [PLATFORM])
     assert [t.python for t in targets] == ["3.14", "3.14t"]

@@ -1543,7 +1543,7 @@ def read_docker(path: Path, name: str, out: Suggestions) -> None:
     source = f"FROM {f'--platform={platform} ' if platform else ''}{base}"
     detail, python_source = _image_sources(image, source, platform)
     out.targets.append(Found(image.platform, name, line, detail, image.glibc, image.musl))
-    out.pythons.append(Found(image.python_spec, name, line, python_source))
+    out.pythons.append(Found(image.python, name, line, python_source))
 
 
 def suggest(folder: Path) -> Suggestions:

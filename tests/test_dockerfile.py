@@ -3236,6 +3236,49 @@ def test_cli_dockerfile_inputs_uv_sync_pin_patch_is_checked(tmp_path, capsys, fa
     assert "newest patch release" not in captured.err
 
 
+def _uv_sync_with_pip(tmp_path, fixtures, image, pin):
+    (tmp_path / "uv.lock").write_bytes((fixtures / "uvproj/uv.lock").read_bytes())
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+    (tmp_path / ".python-version").write_text(f"{pin}\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("purewheel==3.1\n", encoding="utf-8")
+    return _context(
+        tmp_path,
+        f"FROM {image}\nWORKDIR /app\nCOPY uv.lock pyproject.toml .python-version requirements.txt ./\n"
+        "RUN pip install -r requirements.txt && uv sync --locked\n",
+        files=(),
+    )
+
+
+def test_cli_dockerfile_inputs_uv_sync_patch_pin_beside_pip_checks_the_minor(tmp_path, capsys, fake_pypi, fixtures):
+    """A patch pin of the image's own minor, beside a pip install of the image's Python: one run can't check both
+    patches, so the minor is checked, with a note, as before patch pins were read."""
+    path = _uv_sync_with_pip(tmp_path, fixtures, "python:3.12-slim", "3.12.4")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "-t", "linux-x86_64", "--json"]) != 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["targets"] == [
+        {"label": "linux-x86_64", "python": "3.12", "platform": "linux-x86_64"}
+    ]
+    assert ".python-version pins Python 3.12.4; wheelgap checks 3.12 at its newest patch release" in captured.err
+
+
+def test_cli_dockerfile_inputs_uv_sync_minor_pin_takes_the_images_patch(tmp_path, capsys, fake_pypi, fixtures):
+    """An X.Y pin finds the patch-pinned image's own Python, which the pip install uses too."""
+    path = _uv_sync_with_pip(tmp_path, fixtures, "python:3.12.4-slim", "3.12")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "-t", "linux-x86_64", "--json"]) != 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["targets"][0]["python_patch"] == "3.12.4"
+    assert "can't answer for both" not in captured.err
+
+
+def test_cli_dockerfile_inputs_uv_sync_patch_pin_with_a_minor_p_is_noted(tmp_path, capsys, fake_pypi, fixtures):
+    path = _uv_sync_with_pip(tmp_path, fixtures, "python:3.12-slim", "3.12.4")
+    argv = ["--dockerfile", str(path), "--dockerfile-inputs", "-p", "3.12", "-t", "linux-x86_64", "--json"]
+    assert main(argv) != 2
+    captured = capsys.readouterr()
+    assert "python_patch" not in json.loads(captured.out)["targets"][0]
+    assert ".python-version pins Python 3.12.4; wheelgap checks 3.12 at its newest patch release" in captured.err
+
+
 @pytest.mark.parametrize(
     "selector", [["--no-dev"], ["--extra", "cli"], ["--all-extras"], ["--group", "dev"], ["--only-group", "dev"]]
 )

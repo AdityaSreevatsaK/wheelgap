@@ -2809,6 +2809,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             m = re.fullmatch(r"(\d+\.\d+)(\.\d+)?(t?)", pin_full)
             assert m is not None  # dockerfile.py only records a pin in this shape
             pin_short, pin_patch = m[1] + m[3], m[2]
+            # A check for X.Y alone is at its newest patch release, which a .python-version pinning X.Y.Z isn't.
+            minor_note = (
+                f"wheelgap: note: {args.dockerfile}:{sync_line}: .python-version pins Python {pin_full}; "
+                f"wheelgap checks {pin_short} at its newest patch release, so a package that needs a later "
+                f"{pin_short} patch isn't flagged"
+            )
             if args.python:
                 if not any(
                     p == pin_full
@@ -2822,19 +2828,29 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     raise DockerfileError(
                         f"{args.dockerfile}:{sync_line}: `uv sync` installs Python {pin_full} (its "
                         f".python-version), which the check's Python ({', '.join(docker_pythons)}) doesn't "
-                        f"cover: check {pin_short} instead"
+                        f"cover: check {pin_full} instead"
                     )
+                if pin_patch and pin_full not in docker_pythons:
+                    print(minor_note, file=sys.stderr)
             else:
+                sync_python = pin_full
                 if image is not None and pin_full != image.python_spec:
-                    others = [line for line, requirements in installs if (line, requirements) not in uv_syncs]
-                    others += [line for line, *_ in inputs_report.named]
-                    if others:
-                        raise DockerfileError(
-                            f"{args.dockerfile}:{sync_line}: `uv sync` installs Python {pin_full} (its "
-                            f".python-version), but the install on line {min(others)} installs the image's "
-                            f"{image.python_spec}: --dockerfile-inputs checks one Python, and can't answer for both"
-                        )
-                config["python"] = [pin_full]
+                    if pin_short == image.python and not pin_patch:
+                        sync_python = image.python_spec  # an X.Y pin finds the image's own X.Y.Z
+                    elif others := [
+                        *(line for line, requirements in installs if (line, requirements) not in uv_syncs),
+                        *(line for line, *_ in inputs_report.named),
+                    ]:
+                        if pin_short != image.python:
+                            raise DockerfileError(
+                                f"{args.dockerfile}:{sync_line}: `uv sync` installs Python {pin_full} (its "
+                                f".python-version), but the install on line {min(others)} installs the image's "
+                                f"{image.python_spec}: --dockerfile-inputs checks one Python, and can't answer for both"
+                            )
+                        # Another patch of the image's own minor: one run can't check both patches, so check X.Y.
+                        sync_python = pin_short
+                        print(minor_note, file=sys.stderr)
+                config["python"] = [sync_python]
         from_log_text: str | None = None
         from_log_assumed: str | None = None  # the note on what --from-log assumed, also in from_log_notes
         if args.from_log is not None and not args.dockerfile and not (args.python and args.target):
