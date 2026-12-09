@@ -27,9 +27,7 @@ def respond(request, schema):
                 "error": {"code": -32602, "message": "Unknown tool"},
             }
         result = {
-            "content": [
-                {"type": "text", "text": "Evaluation stub: no compatibility checks were performed."}
-            ],
+            "content": [{"type": "text", "text": "Evaluation stub: no compatibility checks were performed."}],
             "isError": False,
         }
     elif method == "ping":

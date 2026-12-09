@@ -25,9 +25,9 @@ def test_balanced_prompts_and_real_tool_names():
     names = {tool["name"] for tool in TOOLS}
     assert all(set(row["expected_tools"]) <= names for row in rows)
     assert len({row["group"] for row in rows}) == 4
-    assert all(sum(row["positive"] for row in rows if row["group"] == group) == 5 for group in {
-        row["group"] for row in rows
-    })
+    assert all(
+        sum(row["positive"] for row in rows if row["group"] == group) == 5 for group in {row["group"] for row in rows}
+    )
 
 
 def transcript(surface, name):

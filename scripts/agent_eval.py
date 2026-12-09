@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,7 +148,7 @@ def run(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     metadata = {
-        "date": datetime.now(timezone.utc).isoformat(),
+        "date": datetime.now(UTC).isoformat(),
         "model": args.model,
         "claude_version": version,
         "surface": args.surface,
@@ -192,17 +192,41 @@ def run(args):
             config_file = workspace / "mcp.json"
             dump(config_file, config)
             command = [
-                args.claude, "-p", "--verbose", "--output-format", "stream-json",
-                "--model", args.model, "--max-turns", str(args.turns),
-                "--max-budget-usd", str(args.budget), "--no-session-persistence",
-                "--strict-mcp-config", "--mcp-config", str(config_file),
-                "--setting-sources", "project", "--tools", tools, "--allowedTools", allowed,
-                "--permission-mode", "dontAsk", "--no-chrome", prompt["prompt"],
+                args.claude,
+                "-p",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--model",
+                args.model,
+                "--max-turns",
+                str(args.turns),
+                "--max-budget-usd",
+                str(args.budget),
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--mcp-config",
+                str(config_file),
+                "--setting-sources",
+                "project",
+                "--tools",
+                tools,
+                "--allowedTools",
+                allowed,
+                "--permission-mode",
+                "dontAsk",
+                "--no-chrome",
+                prompt["prompt"],
             ]
             try:
                 completed = subprocess.run(
-                    command, cwd=project, env=environment(home), capture_output=True,
-                    encoding="utf-8", errors="replace", timeout=args.timeout,
+                    command,
+                    cwd=project,
+                    env=environment(home),
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=args.timeout,
                 )
                 stdout, stderr, code = completed.stdout, completed.stderr, completed.returncode
             except subprocess.TimeoutExpired as exc:
@@ -212,8 +236,8 @@ def run(args):
             (output / (prompt["id"] + ".jsonl")).write_text(stdout, encoding="utf-8")
             (output / (prompt["id"] + ".stderr.txt")).write_text(stderr, encoding="utf-8")
             observed = selection(stdout, args.surface, args.model, code)
-            expected = prompt["expected_tools"] if args.surface == "mcp" else (
-                ["check-wheels"] if prompt["positive"] else []
+            expected = (
+                prompt["expected_tools"] if args.surface == "mcp" else (["check-wheels"] if prompt["positive"] else [])
             )
             rows.append({**prompt, **observed, "expected": expected, "exit_code": code})
             dump(output / "results.json", {**metadata, "rows": rows, "summary": summarize(rows)})
