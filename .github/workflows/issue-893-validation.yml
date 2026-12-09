@@ -1,0 +1,33 @@
+name: Validate issue 893 offline
+on:
+  push:
+    branches: [validation/893]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: df40e7faa780b8733bfdc51da5eaa305d3efc2cb
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Focused offline tests
+        run: uv run --group dev pytest -q tests/test_agent_eval.py
+      - name: Lint
+        if: always()
+        run: uv run --group dev ruff check scripts/agent_eval.py scripts/agent_eval_stub.py tests/test_agent_eval.py
+      - name: Format
+        if: always()
+        run: uv run --group dev ruff format --check --diff scripts/agent_eval.py scripts/agent_eval_stub.py tests/test_agent_eval.py
+      - name: Type checks
+        if: always()
+        run: uv run --group dev mypy
+      - name: Full offline regression
+        if: always()
+        run: uv run --group dev pytest -q
