@@ -30,7 +30,12 @@ def request_completion(payload, key):
         request = urllib.request.Request(
             URL,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            headers={
+                "Authorization": "Bearer " + key,
+                "Content-Type": "application/json",
+                "User-Agent": "wheelgap-agent-eval/0.1",
+                "Accept": "application/json",
+            },
             method="POST",
         )
         try:
@@ -47,7 +52,26 @@ def request_completion(payload, key):
                 print("Rate limited; bounded retry.", flush=True)
                 time.sleep(delay)
                 continue
-            raise RuntimeError(f"Groq HTTP {exc.code}") from None
+            # Classify known errors without recording arbitrary provider text.
+            body = exc.read(16384).decode("utf-8", errors="replace")
+            category = "unclassified"
+            if "1010" in body and "error code" in body.lower():
+                category = "edge client rejection"
+            else:
+                try:
+                    detail = json.loads(body).get("error", {})
+                    for field in ("code", "type"):
+                        value = detail.get(field)
+                        if value in {
+                            "permissions_error", "model_permission_blocked_org", "model_permission_blocked_project",
+                            "model_terms_required", "invalid_api_key", "rate_limit_exceeded",
+                            "model_not_found", "invalid_request_error", "tool_use_failed",
+                        }:
+                            category = value
+                            break
+                except (ValueError, AttributeError):
+                    pass
+            raise RuntimeError(f"Groq HTTP {exc.code}: {category}") from None
         except (OSError, ValueError):
             raise RuntimeError("Groq connection or response error") from None
     raise RuntimeError("Retry limit reached")
