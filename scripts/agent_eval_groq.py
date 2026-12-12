@@ -77,6 +77,15 @@ def request_completion(payload, key):
     raise RuntimeError("Retry limit reached")
 
 
+def compact_schema(value):
+    """Remove parameter prose only; keep all names, types, required fields and constraints."""
+    if isinstance(value, dict):
+        return {key: compact_schema(item) for key, item in value.items() if key != "description"}
+    if isinstance(value, list):
+        return [compact_schema(item) for item in value]
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -88,14 +97,14 @@ def main():
     rows = load_prompts(PROMPTS)
     if not args.full:
         rows = [row for row in rows if row["id"] in {"1-p1", "1-n1"}]
-    # Preserve actual schema properties and descriptions; map MCP to Groq function declarations.
+    # Exact top-level descriptions; compact parameter schemas to fit the account token limit.
     tools = [
         {
             "type": "function",
             "function": {
                 "name": tool["name"],
                 "description": tool["description"],
-                "parameters": tool["inputSchema"],
+                "parameters": compact_schema(tool["inputSchema"]),
             },
         }
         for tool in TOOLS
@@ -116,6 +125,7 @@ def main():
         "model_requested": MODEL,
         "model_revision": "Provider model ID only; immutable deployment revision not exposed",
         "surface": "MCP first-choice function calling, not Claude Code or skill loading",
+        "schema_variant": "compact: parameter descriptions omitted, exact top-level tool descriptions retained",
         "source_revision": os.environ.get("GITHUB_SHA"),
         "prompt_sha256": hashlib.sha256(PROMPTS.read_bytes()).hexdigest(),
         "skill": SKILL.read_text(encoding="utf-8"),

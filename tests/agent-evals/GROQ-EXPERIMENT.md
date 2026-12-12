@@ -18,3 +18,11 @@ subject to account quotas; do not launch until the request size and daily token
 allowance are verified. No automatic full benchmark, description changes, or
 upstream changes are included here. A different agent/provider is not equivalent
 to measuring Claude Code, and any alternative results must be identified honestly.
+
+## Compact-schema smoke variant
+
+The full-schema request was rejected by Groq (HTTP 413, rate_limit_exceeded).
+The compact variant removes only parameter descriptions, preserving top-level
+MCP tool descriptions and structural parameter schemas. The original schemas
+and the exact transmitted declarations are both retained in metadata.
+This is a separate experimental condition, not a full-schema baseline.
