@@ -14,7 +14,7 @@ jobs:
     if: github.repository == 'AdityaSreevatsaK/wheelgap' && github.ref == 'refs/heads/validation/893-gemini'
     runs-on: ubuntu-latest
     environment: agent-eval
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,7 +25,7 @@ jobs:
           enable-cache: false
       - name: Install checkout dependencies
         run: uv sync --frozen --no-dev
-      - name: Run 40 baseline and 40 candidate prompts
+      - name: Run 40 baseline and 40 candidate prompts with bounded transient retries
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: .venv/bin/python scripts/agent_eval_gemini.py --output gemini-comparison-results --full --interval 12

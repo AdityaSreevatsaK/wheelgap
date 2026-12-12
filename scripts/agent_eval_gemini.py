@@ -29,7 +29,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request_completion(payload, key):
+def request_once(payload, key):
     request = urllib.request.Request(
         URL,
         data=json.dumps(payload).encode("utf-8"),
@@ -52,6 +52,21 @@ def request_completion(payload, key):
         raise RuntimeError(f"Gemini HTTP {exc.code}: {category}") from None
     except (OSError, ValueError):
         raise RuntimeError("Gemini connection or response error") from None
+
+
+def request_completion(payload, key, attempts):
+    # Retry only transient server unavailability, not quota or authentication errors.
+    for number in range(3):
+        try:
+            response = request_once(payload, key)
+            attempts.append({"attempt": number + 1, "status": "success"})
+            return response
+        except RuntimeError as exc:
+            attempts.append({"attempt": number + 1, "status": str(exc)})
+            if number == 2 or not str(exc).startswith("Gemini HTTP 503:"):
+                raise
+            time.sleep(15 * (2 ** number))
+    raise RuntimeError("Retry limit reached")
 
 
 def declarations(tools):
@@ -111,7 +126,8 @@ def run_arm(label, tools, prompts, output, key, interval):
         dump(directory / (row["id"] + "-request.json"), payload["contents"])
         observed = {**row, "expected": row["expected_tools"], "calls": [], "errors": []}
         try:
-            response = request_completion(payload, key)
+            observed["attempts"] = []
+            response = request_completion(payload, key, observed["attempts"])
             if key in json.dumps(response):
                 raise RuntimeError("Sensitive response rejected")
             dump(directory / (row["id"] + "-response.json"), response)
@@ -168,7 +184,7 @@ def main():
         "change": {"tool": "check_package", "appended": EXTRA},
         "baseline": summarize(baseline),
         "candidate": summarize(candidate),
-        "scope": "Exploratory Gemini MCP routing, not approved Claude Code evaluation",
+        "scope": "Gemini MCP routing only; does not measure Claude Code skill loading",
     }
     dump(args.output / "comparison.json", comparison)
     print(json.dumps(comparison), flush=True)
