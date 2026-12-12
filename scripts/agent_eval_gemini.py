@@ -92,7 +92,7 @@ def select(response, allowed):
 
 def run_arm(label, tools, prompts, output, key, interval):
     directory = output / label
-    directory.mkdir()
+    directory.mkdir(exist_ok=True)
     config = {
         "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]},
         "tools": [{"functionDeclarations": declarations(tools)}],
@@ -118,46 +118,112 @@ def run_arm(label, tools, prompts, output, key, interval):
         "planned_prompts": len(prompts),
         "arm": label,
     }
+    previous = directory / "results.json"
+    rows = {}
+    if previous.exists():
+        old = json.loads(previous.read_text(encoding="utf-8"))
+        # Do not reuse observations from a different experimental condition.
+        for field in ("requested_model", "prompt_sha256", "settings", "mcp_tools", "skill", "planned_prompts", "arm"):
+            if old.get(field) != meta[field]:
+                raise SystemExit(f"Cannot resume: {field} differs")
+        meta["date"] = old["date"]
+        meta["source_revision"] = old["source_revision"]
+        by_id = {row["id"]: row for row in prompts}
+        allowed = {tool["name"] for tool in tools}
+        for row in old["rows"]:
+            prompt = by_id.get(row["id"])
+            if prompt is None or any(row.get(k) != v for k, v in prompt.items()):
+                raise SystemExit("Cannot resume: saved prompt differs")
+            if row["errors"]:
+                rows[row["id"]] = row
+                continue
+            request = json.loads((directory / (row["id"] + "-request.json")).read_text(encoding="utf-8"))
+            raw = json.loads((directory / (row["id"] + "-response.json")).read_text(encoding="utf-8"))
+            expected_request = [{"role": "user", "parts": [{"text": prompt["prompt"]}]}]
+            if request != expected_request or raw.get("modelVersion") != row["model_version"]:
+                raise SystemExit("Cannot resume: saved request or model version differs")
+            if select(raw, allowed) != row["calls"] or key in json.dumps(raw):
+                raise SystemExit("Cannot resume: saved response does not match the observation")
+            rows[row["id"]] = row
+    meta["last_resumed_at"] = datetime.now(UTC).isoformat()
+    meta["last_run_id"] = os.environ.get("GITHUB_RUN_ID")
     dump(directory / "metadata.json", meta)
-    rows = []
-    for row in prompts:
-        payload = {**config, "contents": [{"role": "user", "parts": [{"text": row["prompt"]}]}]}
-        # Store exact shared config once and each individual user request separately.
-        dump(directory / (row["id"] + "-request.json"), payload["contents"])
-        observed = {**row, "expected": row["expected_tools"], "calls": [], "errors": []}
-        try:
-            observed["attempts"] = []
-            response = request_completion(payload, key, observed["attempts"])
-            if key in json.dumps(response):
-                raise RuntimeError("Sensitive response rejected")
-            dump(directory / (row["id"] + "-response.json"), response)
-            observed["model_version"] = response.get("modelVersion")
-            observed["usage"] = response.get("usageMetadata", {})
-            if not observed["model_version"]:
-                raise RuntimeError("Model version not returned")
-            observed["calls"] = select(response, {tool["name"] for tool in tools})
-        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
-            observed["errors"].append(str(exc) if isinstance(exc, RuntimeError) else "Invalid response structure")
-        rows.append(observed)
-        report = {**meta, "rows": rows, "summary": summarize(rows)}
-        dump(directory / "results.json", report)
-        print(json.dumps({
-            "arm": label, "id": row["id"], "positive": row["positive"], "calls": observed["calls"],
-            "model_version": observed.get("model_version"), "errors": observed["errors"],
-            "usage": observed.get("usage", {}),
-        }), flush=True)
-        if observed["errors"]:
-            raise SystemExit("Experiment incomplete; stopping on first error rather than exceeding quotas")
-        if len(rows) < len(prompts):
+
+    def ordered():
+        return [rows[row["id"]] for row in prompts if row["id"] in rows]
+
+    def save():
+        current = ordered()
+        dump(directory / "results.json", {**meta, "rows": current, "summary": summarize(current)})
+
+    print(json.dumps({"arm": label, "resumed_successes": sum(not r["errors"] for r in rows.values())}), flush=True)
+    consecutive_unavailable = 0
+    for pass_number in range(2):
+        pending = [row for row in prompts if row["id"] not in rows or rows[row["id"]]["errors"]]
+        if not pending:
+            break
+        if pass_number:
+            time.sleep(60)
+        for row in pending:
+            payload = {**config, "contents": [{"role": "user", "parts": [{"text": row["prompt"]}]}]}
+            dump(directory / (row["id"] + "-request.json"), payload["contents"])
+            prior = rows.get(row["id"], {})
+            observed = {
+                **row,
+                "expected": row["expected_tools"],
+                "calls": [],
+                "errors": [],
+                "attempt_history": [
+                    *prior.get("attempt_history", []),
+                    *([{"attempts": prior.get("attempts", []), "errors": prior["errors"]}] if prior else []),
+                ],
+                "observed_at": datetime.now(UTC).isoformat(),
+                "run_id": os.environ.get("GITHUB_RUN_ID"),
+            }
+            try:
+                observed["attempts"] = []
+                response = request_completion(payload, key, observed["attempts"])
+                if key in json.dumps(response):
+                    raise RuntimeError("Sensitive response rejected")
+                dump(directory / (row["id"] + "-response.json"), response)
+                observed["model_version"] = response.get("modelVersion")
+                observed["usage"] = response.get("usageMetadata", {})
+                if not observed["model_version"]:
+                    raise RuntimeError("Model version not returned")
+                observed["calls"] = select(response, {tool["name"] for tool in tools})
+            except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+                observed["errors"].append(str(exc) if isinstance(exc, RuntimeError) else "Invalid response structure")
+            rows[row["id"]] = observed
+            save()
+            print(json.dumps({
+                "arm": label, "id": row["id"], "positive": row["positive"], "calls": observed["calls"],
+                "model_version": observed.get("model_version"), "errors": observed["errors"],
+                "usage": observed.get("usage", {}),
+            }), flush=True)
+            if observed["errors"]:
+                if not all(error.startswith("Gemini HTTP 503:") for error in observed["errors"]):
+                    raise SystemExit("Experiment incomplete; non-transient error, stopping")
+                consecutive_unavailable += 1
+                if consecutive_unavailable >= 3:
+                    raise SystemExit("Experiment incomplete; provider remains unavailable")
+                # Leave the failed observation in the checkpoint; retry only missing or failed prompts.
+                time.sleep(30)
+            else:
+                consecutive_unavailable = 0
             time.sleep(interval)
-    print(json.dumps({"arm": label, "summary": summarize(rows)}), flush=True)
-    return rows
+    current = ordered()
+    save()
+    print(json.dumps({"arm": label, "summary": summarize(current)}), flush=True)
+    if len(current) != len(prompts) or any(row["errors"] for row in current):
+        raise SystemExit("Experiment incomplete; resume from retained checkpoint")
+    return current
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Validate and reuse prior checkpoint")
     parser.add_argument("--interval", type=int, default=12)
     args = parser.parse_args()
     key = os.environ.get("GEMINI_API_KEY")
@@ -169,7 +235,7 @@ def main():
     # Smoke test contains both a positive and a negative; full run retains all 40 prompts.
     if not args.full:
         prompts = [row for row in prompts if row["id"] in {"1-p1", "1-n1"}]
-    args.output.mkdir(parents=True, exist_ok=False)
+    args.output.mkdir(parents=True, exist_ok=args.resume)
     baseline = run_arm("baseline", TOOLS, prompts, args.output, key, args.interval)
     if not args.full:
         return

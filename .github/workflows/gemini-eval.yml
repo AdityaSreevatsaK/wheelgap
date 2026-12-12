@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: wheelgap-893-gemini
   cancel-in-progress: false
@@ -14,7 +15,7 @@ jobs:
     if: github.repository == 'AdityaSreevatsaK/wheelgap' && github.ref == 'refs/heads/validation/893-gemini'
     runs-on: ubuntu-latest
     environment: agent-eval
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,10 +26,14 @@ jobs:
           enable-cache: false
       - name: Install checkout dependencies
         run: uv sync --frozen --no-dev
-      - name: Run 40 baseline and 40 candidate prompts with bounded transient retries
+      - name: Restore verified previous experiment artefact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 48958442190 --repo AdityaSreevatsaK/wheelgap --name gemini-comparison-results --dir gemini-comparison-results
+      - name: Resume 40 baseline and 40 candidate prompts with bounded transient retries
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: .venv/bin/python scripts/agent_eval_gemini.py --output gemini-comparison-results --full --interval 12
+        run: .venv/bin/python scripts/agent_eval_gemini.py --output gemini-comparison-results --full --resume --interval 12
       - name: Retain diagnostics and raw responses
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
