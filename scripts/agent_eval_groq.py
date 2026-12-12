@@ -1,0 +1,157 @@
+"""Fork-only exploratory Groq MCP first-tool selection; not Claude skill evaluation."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+
+from agent_eval import PROMPTS, SKILL, dump, load_prompts, summarize
+from wheelgap.mcp import INSTRUCTIONS, TOOLS
+
+URL = "https://api.groq.com/openai/v1/chat/completions"
+MODEL = "openai/gpt-oss-120b"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request_completion(payload, key):
+    opener = urllib.request.build_opener(NoRedirect)
+    for attempt in range(3):
+        request = urllib.request.Request(
+            URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            # No response body or request headers in logs, since credentials must never be published.
+            if exc.code == 429 and attempt < 2:
+                delay = exc.headers.get("Retry-After", "30")
+                try:
+                    delay = min(90, max(5, float(delay)))
+                except ValueError:
+                    delay = 30
+                print("Rate limited; bounded retry.", flush=True)
+                time.sleep(delay)
+                continue
+            raise RuntimeError(f"Groq HTTP {exc.code}") from None
+        except (OSError, ValueError):
+            raise RuntimeError("Groq connection or response error") from None
+    raise RuntimeError("Retry limit reached")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--full", action="store_true", help="40 prompts; explicitly authorised only")
+    args = parser.parse_args()
+    key = os.environ.get("GROQ_API_KEY")
+    if not key:
+        raise SystemExit("GROQ_API_KEY environment secret unavailable")
+    rows = load_prompts(PROMPTS)
+    if not args.full:
+        rows = [row for row in rows if row["id"] in {"1-p1", "1-n1"}]
+    # Preserve actual schema properties and descriptions; map MCP to Groq function declarations.
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool["inputSchema"],
+            },
+        }
+        for tool in TOOLS
+    ]
+    config = {
+        "model": MODEL,
+        "temperature": 0,
+        "reasoning_effort": "low",
+        "max_completion_tokens": 512,
+        "tool_choice": "auto",
+        "tools": tools,
+    }
+    output = args.output
+    output.mkdir(parents=True, exist_ok=False)
+    meta = {
+        "date": datetime.now(UTC).isoformat(),
+        "provider": "Groq",
+        "model_requested": MODEL,
+        "model_revision": "Provider model ID only; immutable deployment revision not exposed",
+        "surface": "MCP first-choice function calling, not Claude Code or skill loading",
+        "source_revision": os.environ.get("GITHUB_SHA"),
+        "prompt_sha256": hashlib.sha256(PROMPTS.read_bytes()).hexdigest(),
+        "skill": SKILL.read_text(encoding="utf-8"),
+        "skill_exposed": False,
+        "mcp_tools": TOOLS,
+        "instructions": INSTRUCTIONS,
+        "settings": config,
+        "planned_prompts": len(rows),
+    }
+    dump(output / "metadata.json", meta)
+    results = []
+    for row in rows:
+        payload = {
+            **config,
+            "messages": [
+                {"role": "system", "content": INSTRUCTIONS},
+                {"role": "user", "content": row["prompt"]},
+            ],
+        }
+        dump(output / (row["id"] + "-request.json"), payload)
+        observed = {**row, "expected": row["expected_tools"], "calls": [], "errors": []}
+        try:
+            response = request_completion(payload, key)
+            # Raw model responses contain only synthetic prompts / model output; never save credentials.
+            if key in json.dumps(response):
+                raise RuntimeError("Sensitive response rejected")
+            dump(output / (row["id"] + "-response.json"), response)
+            choice = response["choices"][0]
+            observed["observed_model"] = response.get("model")
+            observed["system_fingerprint"] = response.get("system_fingerprint")
+            observed["usage"] = response.get("usage", {})
+            observed["finish_reason"] = choice.get("finish_reason")
+            if observed["observed_model"] != MODEL:
+                observed["errors"].append("Unexpected model")
+            if choice.get("finish_reason") not in {"stop", "tool_calls"}:
+                observed["errors"].append("Incomplete response")
+            calls = choice["message"].get("tool_calls") or []
+            observed["calls"] = [call["function"]["name"] for call in calls]
+            if any(name not in {tool["name"] for tool in TOOLS} for name in observed["calls"]):
+                observed["errors"].append("Unknown tool")
+            if choice.get("finish_reason") == "tool_calls" and not calls:
+                observed["errors"].append("Missing tool call")
+        except (RuntimeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            observed["errors"].append(str(exc) if isinstance(exc, RuntimeError) else "Invalid response structure")
+        results.append(observed)
+        report = {**meta, "rows": results, "summary": summarize(results)}
+        dump(output / "results.json", report)
+        print(json.dumps({
+            "id": row["id"],
+            "positive": row["positive"],
+            "calls": observed["calls"],
+            "errors": observed["errors"],
+            "usage": observed.get("usage", {}),
+        }), flush=True)
+        if observed["errors"]:
+            raise SystemExit("Incomplete experiment; inspect saved result")
+        if args.full:
+            time.sleep(65)  # avoid request bursts; full run still subject to account token/day quota
+    print(json.dumps(summarize(results), indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
