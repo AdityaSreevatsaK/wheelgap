@@ -2,6 +2,7 @@ name: Gemini MCP evaluation (fork only)
 on:
   push:
     branches: [validation/893-gemini]
+    paths: ['.github/workflows/gemini-eval.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,11 +10,11 @@ concurrency:
   group: wheelgap-893-gemini
   cancel-in-progress: false
 jobs:
-  smoke:
+  comparison:
     if: github.repository == 'AdityaSreevatsaK/wheelgap' && github.ref == 'refs/heads/validation/893-gemini'
     runs-on: ubuntu-latest
     environment: agent-eval
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -24,15 +25,15 @@ jobs:
           enable-cache: false
       - name: Install checkout dependencies
         run: uv sync --frozen --no-dev
-      - name: Run smoke test with full schemas
+      - name: Run 40 baseline and 40 candidate prompts
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: .venv/bin/python scripts/agent_eval_gemini.py --output gemini-smoke-results
+        run: .venv/bin/python scripts/agent_eval_gemini.py --output gemini-comparison-results --full --interval 12
       - name: Retain diagnostics and raw responses
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gemini-smoke-results
-          path: gemini-smoke-results/
+          name: gemini-comparison-results
+          path: gemini-comparison-results/
           retention-days: 7
           if-no-files-found: warn
