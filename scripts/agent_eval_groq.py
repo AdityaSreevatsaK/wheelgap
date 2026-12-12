@@ -16,7 +16,7 @@ from agent_eval import PROMPTS, SKILL, dump, load_prompts, summarize
 from wheelgap.mcp import INSTRUCTIONS, TOOLS
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
-MODEL = "openai/gpt-oss-120b"
+MODEL = "qwen/qwen3.8-27b"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -112,7 +112,6 @@ def main():
     config = {
         "model": MODEL,
         "temperature": 0,
-        "reasoning_effort": "low",
         "max_completion_tokens": 512,
         "tool_choice": "auto",
         "tools": tools,
