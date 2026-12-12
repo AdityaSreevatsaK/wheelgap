@@ -85,6 +85,7 @@ jobs:
           PY
           uv sync --frozen --group dev
           .venv/bin/python ../experiment/scripts/archive_eval_evidence.py "$RUNNER_TEMP/evaluation.zip" "$PWD"
+          uv run --group dev ruff check --select I --fix scripts/agent_eval_gemini.py tests/test_agent_eval_evidence.py
           uv run --group dev ruff format scripts/agent_eval_gemini.py tests/test_agent_eval_evidence.py
           uv run --group dev ruff check .
           uv run --group dev ruff format --check .
