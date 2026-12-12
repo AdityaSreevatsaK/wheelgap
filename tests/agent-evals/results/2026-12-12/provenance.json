@@ -1,0 +1,9 @@
+{
+  "workflow_run": 48959295089,
+  "artefact_id": 16611432110,
+  "artefact_sha256": "c9bb6fa27db2503311e4a3a3818a64f9d84c6a18e75ecebf0041cfd57629f91a",
+  "final_run_source_revision": "09bb639fd79e3df5d44f8eb2fa8c24625d5b556d",
+  "prompt_sha256": "d2cf4a38356c25896dd0e6439708c36a6c34fdd46e2b20479224a861a55991ac",
+  "retention": "Results and all raw responses retained as JSON/JSONL; repeated request configuration deduplicated.",
+  "decision": "Reject candidate description; baseline retains higher appropriate-tool rate and lower false-trigger rate."
+}

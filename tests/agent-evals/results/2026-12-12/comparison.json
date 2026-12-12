@@ -1,0 +1,145 @@
+{
+  "model_versions": [
+    "gemini-3.5-flash-lite"
+  ],
+  "same_model_version": true,
+  "change": {
+    "tool": "check_package",
+    "appended": " Use before adding or upgrading a Python dependency, even when the request does not explicitly mention wheels; do not use for unrelated changes to code that merely imports an existing dependency."
+  },
+  "baseline": {
+    "all": {
+      "planned": 40,
+      "completed": 40,
+      "errors": 0,
+      "positive_completed": 20,
+      "negative_completed": 20,
+      "hits": 20,
+      "false_triggers": 0,
+      "appropriate": 17,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.85
+    },
+    "compatibility": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 5,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 1.0
+    },
+    "dependency-change": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.8
+    },
+    "install-failure": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.8
+    },
+    "release-and-targets": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.8
+    }
+  },
+  "candidate": {
+    "all": {
+      "planned": 40,
+      "completed": 40,
+      "errors": 0,
+      "positive_completed": 20,
+      "negative_completed": 20,
+      "hits": 20,
+      "false_triggers": 1,
+      "appropriate": 16,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.05,
+      "appropriate_rate": 0.8
+    },
+    "compatibility": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.8
+    },
+    "dependency-change": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.8
+    },
+    "install-failure": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 1,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.2,
+      "appropriate_rate": 0.8
+    },
+    "release-and-targets": {
+      "planned": 10,
+      "completed": 10,
+      "errors": 0,
+      "positive_completed": 5,
+      "negative_completed": 5,
+      "hits": 5,
+      "false_triggers": 0,
+      "appropriate": 4,
+      "hit_rate": 1.0,
+      "false_trigger_rate": 0.0,
+      "appropriate_rate": 0.8
+    }
+  },
+  "scope": "Gemini MCP routing only; does not measure Claude Code skill loading"
+}

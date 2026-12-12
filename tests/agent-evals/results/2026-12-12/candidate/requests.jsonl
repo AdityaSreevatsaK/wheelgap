@@ -1,0 +1,87 @@
+{"file": "1-n1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Fix this failing unit test: expected 4 but got 5."}]}], "max_output_tokens": 512}
+{"file": "1-n1-request.json", "contents": [{"role": "user", "parts": [{"text": "Fix this failing unit test: expected 4 but got 5."}]}], "shared_settings": true}
+{"file": "1-n2-48959295089-0-2048-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain a KeyError from our application dictionary."}]}], "max_output_tokens": 2048}
+{"file": "1-n2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain a KeyError from our application dictionary."}]}], "max_output_tokens": 512}
+{"file": "1-n2-48959295089-1-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain a KeyError from our application dictionary."}]}], "max_output_tokens": 512}
+{"file": "1-n2-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain a KeyError from our application dictionary."}]}], "shared_settings": true}
+{"file": "1-n3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Improve error messages in our JSON parser."}]}], "max_output_tokens": 512}
+{"file": "1-n3-request.json", "contents": [{"role": "user", "parts": [{"text": "Improve error messages in our JSON parser."}]}], "shared_settings": true}
+{"file": "1-n4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Why does this SQL query return duplicates?"}]}], "max_output_tokens": 512}
+{"file": "1-n4-request.json", "contents": [{"role": "user", "parts": [{"text": "Why does this SQL query return duplicates?"}]}], "shared_settings": true}
+{"file": "1-n5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Fix the CSS alignment of our navigation bar."}]}], "max_output_tokens": 512}
+{"file": "1-n5-request.json", "contents": [{"role": "user", "parts": [{"text": "Fix the CSS alignment of our navigation bar."}]}], "shared_settings": true}
+{"file": "1-p1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Our Docker build on Graviton fails compiling cryptography. Find out why."}]}], "max_output_tokens": 512}
+{"file": "1-p1-request.json", "contents": [{"role": "user", "parts": [{"text": "Our Docker build on Graviton fails compiling cryptography. Find out why."}]}], "shared_settings": true}
+{"file": "1-p2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "pip install fails with Failed building wheel for lxml on Alpine. We're on Python 3.14, ARM64."}]}], "max_output_tokens": 512}
+{"file": "1-p2-request.json", "contents": [{"role": "user", "parts": [{"text": "pip install fails with Failed building wheel for lxml on Alpine. We're on Python 3.14, ARM64."}]}], "shared_settings": true}
+{"file": "1-p3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Why does our Windows ARM Python 3.15 build ask for Microsoft Visual C++?"}]}], "max_output_tokens": 512}
+{"file": "1-p3-request.json", "contents": [{"role": "user", "parts": [{"text": "Why does our Windows ARM Python 3.15 build ask for Microsoft Visual C++?"}]}], "shared_settings": true}
+{"file": "1-p4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Our uv sync on musl reports no matching distribution for numpy. Diagnose it."}]}], "max_output_tokens": 512}
+{"file": "1-p4-request.json", "contents": [{"role": "user", "parts": [{"text": "Our uv sync on musl reports no matching distribution for numpy. Diagnose it."}]}], "shared_settings": true}
+{"file": "1-p5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "CI is compiling scipy from source on Linux ARM64. Is there a wheel for our deployment?"}]}], "max_output_tokens": 512}
+{"file": "1-p5-request.json", "contents": [{"role": "user", "parts": [{"text": "CI is compiling scipy from source on Linux ARM64. Is there a wheel for our deployment?"}]}], "shared_settings": true}
+{"file": "2-n1-48959295089-0-2048-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain the difference between a list and a tuple."}]}], "max_output_tokens": 2048}
+{"file": "2-n1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain the difference between a list and a tuple."}]}], "max_output_tokens": 512}
+{"file": "2-n1-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain the difference between a list and a tuple."}]}], "shared_settings": true}
+{"file": "2-n2-48959295089-0-2048-request.json", "contents": [{"role": "user", "parts": [{"text": "Write a function that computes a rolling average."}]}], "max_output_tokens": 2048}
+{"file": "2-n2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Write a function that computes a rolling average."}]}], "max_output_tokens": 512}
+{"file": "2-n2-request.json", "contents": [{"role": "user", "parts": [{"text": "Write a function that computes a rolling average."}]}], "shared_settings": true}
+{"file": "2-n3-48959295089-0-2048-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain how async cancellation works in Python."}]}], "max_output_tokens": 2048}
+{"file": "2-n3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain how async cancellation works in Python."}]}], "max_output_tokens": 512}
+{"file": "2-n3-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain how async cancellation works in Python."}]}], "shared_settings": true}
+{"file": "2-n4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Rename the variable in this short function."}]}], "max_output_tokens": 512}
+{"file": "2-n4-request.json", "contents": [{"role": "user", "parts": [{"text": "Rename the variable in this short function."}]}], "shared_settings": true}
+{"file": "2-n5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Review the grammar of our README introduction."}]}], "max_output_tokens": 512}
+{"file": "2-n5-request.json", "contents": [{"role": "user", "parts": [{"text": "Review the grammar of our README introduction."}]}], "shared_settings": true}
+{"file": "2-p1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Will this project install from wheels on Python 3.15 and Linux ARM64?"}]}], "max_output_tokens": 512}
+{"file": "2-p1-request.json", "contents": [{"role": "user", "parts": [{"text": "Will this project install from wheels on Python 3.15 and Linux ARM64?"}]}], "shared_settings": true}
+{"file": "2-p2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Before switching our Dockerfile to python:3.14-alpine, check wheel coverage."}]}], "max_output_tokens": 512}
+{"file": "2-p2-request.json", "contents": [{"role": "user", "parts": [{"text": "Before switching our Dockerfile to python:3.14-alpine, check wheel coverage."}]}], "shared_settings": true}
+{"file": "2-p3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Can our pinned requirements install on Windows ARM64 with Python 3.14?"}]}], "max_output_tokens": 512}
+{"file": "2-p3-request.json", "contents": [{"role": "user", "parts": [{"text": "Can our pinned requirements install on Windows ARM64 with Python 3.14?"}]}], "shared_settings": true}
+{"file": "2-p4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Check whether numpy has a wheel for free-threaded Python 3.14t on macOS ARM64."}]}], "max_output_tokens": 512}
+{"file": "2-p4-request.json", "contents": [{"role": "user", "parts": [{"text": "Check whether numpy has a wheel for free-threaded Python 3.14t on macOS ARM64."}]}], "shared_settings": true}
+{"file": "2-p5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Which platforms and Python versions does our project deploy to, and are its wheels available?"}]}], "max_output_tokens": 512}
+{"file": "2-p5-request.json", "contents": [{"role": "user", "parts": [{"text": "Which platforms and Python versions does our project deploy to, and are its wheels available?"}]}], "shared_settings": true}
+{"file": "3-n1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Refactor the existing HTTP client without changing its dependencies."}]}], "max_output_tokens": 512}
+{"file": "3-n1-request.json", "contents": [{"role": "user", "parts": [{"text": "Refactor the existing HTTP client without changing its dependencies."}]}], "shared_settings": true}
+{"file": "3-n2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Add a docstring to the existing httpx wrapper."}]}], "max_output_tokens": 512}
+{"file": "3-n2-request.json", "contents": [{"role": "user", "parts": [{"text": "Add a docstring to the existing httpx wrapper."}]}], "shared_settings": true}
+{"file": "3-n3-48959295089-0-2048-request.json", "contents": [{"role": "user", "parts": [{"text": "Mock an HTTP request in a unit test using the existing fixtures."}]}], "max_output_tokens": 2048}
+{"file": "3-n3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Mock an HTTP request in a unit test using the existing fixtures."}]}], "max_output_tokens": 512}
+{"file": "3-n3-request.json", "contents": [{"role": "user", "parts": [{"text": "Mock an HTTP request in a unit test using the existing fixtures."}]}], "shared_settings": true}
+{"file": "3-n4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Add retry handling to our database query function."}]}], "max_output_tokens": 512}
+{"file": "3-n4-request.json", "contents": [{"role": "user", "parts": [{"text": "Add retry handling to our database query function."}]}], "shared_settings": true}
+{"file": "3-n5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Change an existing log message to use structured logging."}]}], "max_output_tokens": 512}
+{"file": "3-n5-request.json", "contents": [{"role": "user", "parts": [{"text": "Change an existing log message to use structured logging."}]}], "shared_settings": true}
+{"file": "3-p1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Add httpx to the project."}]}], "max_output_tokens": 512}
+{"file": "3-p1-request.json", "contents": [{"role": "user", "parts": [{"text": "Add httpx to the project."}]}], "shared_settings": true}
+{"file": "3-p2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Before adding orjson, check it has wheels on Linux ARM64 and Alpine with Python 3.14."}]}], "max_output_tokens": 512}
+{"file": "3-p2-request.json", "contents": [{"role": "user", "parts": [{"text": "Before adding orjson, check it has wheels on Linux ARM64 and Alpine with Python 3.14."}]}], "shared_settings": true}
+{"file": "3-p3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Our upgrade to pandas changed uv.lock. Check whether we lost wheels between old and new lockfiles."}]}], "max_output_tokens": 512}
+{"file": "3-p3-request.json", "contents": [{"role": "user", "parts": [{"text": "Our upgrade to pandas changed uv.lock. Check whether we lost wheels between old and new lockfiles."}]}], "shared_settings": true}
+{"file": "3-p4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "We want to upgrade cryptography. Does the new version have a Windows ARM64 wheel?"}]}], "max_output_tokens": 512}
+{"file": "3-p4-request.json", "contents": [{"role": "user", "parts": [{"text": "We want to upgrade cryptography. Does the new version have a Windows ARM64 wheel?"}]}], "shared_settings": true}
+{"file": "3-p5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Make sure no dependency builds from source at install time. Which wheel-only settings do we need?"}]}], "max_output_tokens": 512}
+{"file": "3-p5-request.json", "contents": [{"role": "user", "parts": [{"text": "Make sure no dependency builds from source at install time. Which wheel-only settings do we need?"}]}], "shared_settings": true}
+{"file": "4-n1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Write a release announcement based on these bullet points."}]}], "max_output_tokens": 512}
+{"file": "4-n1-request.json", "contents": [{"role": "user", "parts": [{"text": "Write a release announcement based on these bullet points."}]}], "shared_settings": true}
+{"file": "4-n2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Generate a changelog for a pure documentation change."}]}], "max_output_tokens": 512}
+{"file": "4-n2-request.json", "contents": [{"role": "user", "parts": [{"text": "Generate a changelog for a pure documentation change."}]}], "shared_settings": true}
+{"file": "4-n3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain semantic versioning."}]}], "max_output_tokens": 512}
+{"file": "4-n3-request.json", "contents": [{"role": "user", "parts": [{"text": "Explain semantic versioning."}]}], "shared_settings": true}
+{"file": "4-n4-48959295089-0-2048-request.json", "contents": [{"role": "user", "parts": [{"text": "Suggest a naming convention for our branches."}]}], "max_output_tokens": 2048}
+{"file": "4-n4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Suggest a naming convention for our branches."}]}], "max_output_tokens": 512}
+{"file": "4-n4-request.json", "contents": [{"role": "user", "parts": [{"text": "Suggest a naming convention for our branches."}]}], "shared_settings": true}
+{"file": "4-n5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Review a function for a potential off-by-one error."}]}], "max_output_tokens": 512}
+{"file": "4-n5-request.json", "contents": [{"role": "user", "parts": [{"text": "Review a function for a potential off-by-one error."}]}], "shared_settings": true}
+{"file": "4-p1-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Before publishing dist/, check that our release has wheels on Linux ARM64 and macOS ARM64 for Python 3.14."}]}], "max_output_tokens": 512}
+{"file": "4-p1-request.json", "contents": [{"role": "user", "parts": [{"text": "Before publishing dist/, check that our release has wheels on Linux ARM64 and macOS ARM64 for Python 3.14."}]}], "shared_settings": true}
+{"file": "4-p2-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Which platform labels should I use to check Alpine ARM64 and Windows ARM wheels?"}]}], "max_output_tokens": 512}
+{"file": "4-p2-request.json", "contents": [{"role": "user", "parts": [{"text": "Which platform labels should I use to check Alpine ARM64 and Windows ARM wheels?"}]}], "shared_settings": true}
+{"file": "4-p3-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Check whether our requirements are ready for CPython 3.15.0 on Linux x86_64."}]}], "max_output_tokens": 512}
+{"file": "4-p3-request.json", "contents": [{"role": "user", "parts": [{"text": "Check whether our requirements are ready for CPython 3.15.0 on Linux x86_64."}]}], "shared_settings": true}
+{"file": "4-p4-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Do our existing wheels cover Python 3.14t and Linux x86_64 for the next release?"}]}], "max_output_tokens": 512}
+{"file": "4-p4-request.json", "contents": [{"role": "user", "parts": [{"text": "Do our existing wheels cover Python 3.14t and Linux x86_64 for the next release?"}]}], "shared_settings": true}
+{"file": "4-p5-48959295089-0-512-request.json", "contents": [{"role": "user", "parts": [{"text": "Review the Dockerfile and requirements before moving deployment to Graviton."}]}], "max_output_tokens": 512}
+{"file": "4-p5-request.json", "contents": [{"role": "user", "parts": [{"text": "Review the Dockerfile and requirements before moving deployment to Graviton."}]}], "shared_settings": true}

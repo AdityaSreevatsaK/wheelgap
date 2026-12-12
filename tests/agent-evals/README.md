@@ -52,5 +52,39 @@ The skill arm scores the check-wheels Skill invocation only.
 
 Review raw logs before publishing (never include credentials). Record the
 tested repository revision along with both result directories when submitting.
-The baseline and candidate measurements have not been collected yet; do not
-infer an improvement or tune descriptions without measured evidence.
+## Recorded MCP selection experiment (12 December 2026)
+
+See [results/2026-12-12/comparison.json](results/2026-12-12/comparison.json)
+for the complete comparison and the adjacent baseline and candidate
+directories for exact model, descriptions, settings, prompts, scores and
+raw responses. Requests use the shared settings recorded in results.json;
+per-attempt output token overrides are preserved in requests.jsonl.
+
+| Metric | Baseline | Candidate |
+| --- | ---: | ---: |
+| Completed | 40/40 | 40/40 |
+| Hit rate | 100% | 100% |
+| False-trigger rate | 0% | 5% |
+| Appropriate-tool rate | 85% | 80% |
+
+The candidate appended a trigger/boundary clarification to check_package.
+It performed worse, so the production description is unchanged. The exact
+tested wording remains in the runner and evidence. This measures direct
+API function selection using the full MCP catalogue; it does not measure
+Claude Code skill loading, tool execution or wheel-check correctness.
+The model version is provider-reported, not an immutable deployment ID.
+A single run per arm is descriptive evidence, not statistical significance.
+Service errors were retried with bounded backoff; truncated responses were
+retried once with a higher output limit, under the same policy in both arms.
+
+To reproduce manually, supply GEMINI_API_KEY in an isolated environment,
+confirm quota and authorise model usage. No live calls are made in CI.
+
+```sh
+uv run python scripts/agent_eval_gemini.py --full --execute \
+  --output /tmp/wheelgap-mcp-comparison
+```
+
+Use --resume only with a matching saved checkpoint. Verify the model,
+exact descriptions, prompt hashes and complete observations before
+interpreting results.
