@@ -1,0 +1,103 @@
+name: Archive completed evaluation evidence (fork only)
+on:
+  push:
+    branches: [validation/893-gemini]
+    paths: ['.github/workflows/archive-eval-evidence.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  archive:
+    if: github.repository == 'AdityaSreevatsaK/wheelgap' && github.ref == 'refs/heads/validation/893-gemini'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: experiment
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: validation/893-evidence
+          persist-credentials: false
+          path: candidate
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - name: Download exact artefact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/AdityaSreevatsaK/wheelgap/actions/artifacts/16611432110/zip > "$RUNNER_TEMP/evaluation.zip"
+      - name: Prepare and validate evidence
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = 5ab6ff15002961112594a1bbdecb37f5f793d5ec
+          cp ../experiment/scripts/agent_eval_gemini.py scripts/agent_eval_gemini.py
+          cp ../experiment/tests/test_agent_eval_evidence.py tests/test_agent_eval_evidence.py
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("scripts/agent_eval_gemini.py")
+          s = p.read_text()
+          s = s.replace("Manual fork-only Gemini MCP first-tool experiment", "Manual Gemini MCP first-tool experiment")
+          s = s.replace('    parser.add_argument("--full", action="store_true")', '    parser.add_argument("--full", action="store_true")\n    parser.add_argument("--execute", action="store_true", help="Authorise live model requests")')
+          s = s.replace('    key = os.environ.get("GEMINI_API_KEY")', '    if not args.execute:\n        raise SystemExit("Live requests require --execute")\n    key = os.environ.get("GEMINI_API_KEY")')
+          p.write_text(s)
+          p = Path("tests/agent-evals/README.md")
+          s = p.read_text()
+          s = s.replace("The baseline and candidate measurements have not been collected yet; do not\ninfer an improvement or tune descriptions without measured evidence.", """## Recorded MCP selection experiment (12 December 2026)
+
+          See [results/2026-12-12/comparison.json](results/2026-12-12/comparison.json)
+          for the complete comparison and the adjacent baseline and candidate
+          directories for exact model, descriptions, settings, prompts, scores and
+          raw responses. Requests use the shared settings recorded in results.json;
+          per-attempt output token overrides are preserved in requests.jsonl.
+
+          | Metric | Baseline | Candidate |
+          | --- | ---: | ---: |
+          | Completed | 40/40 | 40/40 |
+          | Hit rate | 100% | 100% |
+          | False-trigger rate | 0% | 5% |
+          | Appropriate-tool rate | 85% | 80% |
+
+          The candidate appended a trigger/boundary clarification to check_package.
+          It performed worse, so the production description is unchanged. The exact
+          tested wording remains in the runner and evidence. This measures direct
+          API function selection using the full MCP catalogue; it does not measure
+          Claude Code skill loading, tool execution or wheel-check correctness.
+          The model version is provider-reported, not an immutable deployment ID.
+          A single run per arm is descriptive evidence, not statistical significance.
+          Service errors were retried with bounded backoff; truncated responses were
+          retried once with a higher output limit, under the same policy in both arms.
+
+          To reproduce manually, supply GEMINI_API_KEY in an isolated environment,
+          confirm quota and authorise model usage. No live calls are made in CI.
+
+          ```sh
+          uv run python scripts/agent_eval_gemini.py --full --execute \\
+            --output /tmp/wheelgap-mcp-comparison
+          ```
+
+          Use --resume only with a matching saved checkpoint. Verify the model,
+          exact descriptions, prompt hashes and complete observations before
+          interpreting results.""")
+          p.write_text(s)
+          PY
+          uv sync --frozen --group dev
+          .venv/bin/python ../experiment/scripts/archive_eval_evidence.py "$RUNNER_TEMP/evaluation.zip" "$PWD"
+          uv run --group dev ruff format scripts/agent_eval_gemini.py tests/test_agent_eval_evidence.py
+          uv run --group dev ruff check .
+          uv run --group dev ruff format --check .
+          uv run --group dev mypy
+          uv run --group dev pytest tests/test_agent_eval.py tests/test_agent_eval_evidence.py
+          uv run --group dev pytest -q
+      - name: Stage verified evidence on isolated branch
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add scripts/agent_eval_gemini.py tests/test_agent_eval_evidence.py tests/agent-evals/README.md tests/agent-evals/results/2026-12-12
+          git diff --cached --stat
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Record measured agent tool-selection baseline and candidate comparison"
+          gh auth setup-git
+          git push origin HEAD:refs/heads/validation/893-evidence
