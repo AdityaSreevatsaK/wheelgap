@@ -82,7 +82,7 @@ def select(response, allowed):
         raise RuntimeError("Expected exactly one candidate")
     candidate = candidates[0]
     if candidate.get("finishReason") != "STOP":
-        raise RuntimeError("Generation did not finish normally")
+        raise RuntimeError(f"Generation did not finish normally: {candidate.get('finishReason', 'UNKNOWN')}")
     calls = [part["functionCall"] for part in candidate.get("content", {}).get("parts", []) if "functionCall" in part]
     names = [call["name"] for call in calls]
     if any(name not in allowed for name in names):
@@ -145,6 +145,7 @@ def run_arm(label, tools, prompts, output, key, interval):
             if select(raw, allowed) != row["calls"] or key in json.dumps(raw):
                 raise SystemExit("Cannot resume: saved response does not match the observation")
             rows[row["id"]] = row
+    meta["output_retry_policy"] = {"initial_max_output_tokens": 512, "retry_on": "MAX_TOKENS", "retry_max_output_tokens": 2048, "max_retries": 1}
     meta["last_resumed_at"] = datetime.now(UTC).isoformat()
     meta["last_run_id"] = os.environ.get("GITHUB_RUN_ID")
     dump(directory / "metadata.json", meta)
@@ -182,15 +183,34 @@ def run_arm(label, tools, prompts, output, key, interval):
             }
             try:
                 observed["attempts"] = []
-                response = request_completion(payload, key, observed["attempts"])
-                if key in json.dumps(response):
-                    raise RuntimeError("Sensitive response rejected")
-                dump(directory / (row["id"] + "-response.json"), response)
-                observed["model_version"] = response.get("modelVersion")
-                observed["usage"] = response.get("usageMetadata", {})
-                if not observed["model_version"]:
-                    raise RuntimeError("Model version not returned")
-                observed["calls"] = select(response, {tool["name"] for tool in tools})
+                run_id = os.environ.get("GITHUB_RUN_ID", "local")
+                response_path = directory / (row["id"] + "-response.json")
+                # Retain failed raw responses, including the prior truncated response.
+                if response_path.exists():
+                    backup = directory / f"{row['id']}-previous-{run_id}-{pass_number}.json"
+                    backup.write_bytes(response_path.read_bytes())
+                for limit in (512, 2048):
+                    actual = copy.deepcopy(payload)
+                    actual["generationConfig"]["maxOutputTokens"] = limit
+                    prefix = directory / f"{row['id']}-{run_id}-{pass_number}-{limit}"
+                    dump(Path(str(prefix) + "-request.json"), actual)
+                    response = request_completion(actual, key, observed["attempts"])
+                    if key in json.dumps(response):
+                        raise RuntimeError("Sensitive response rejected")
+                    dump(Path(str(prefix) + "-response.json"), response)
+                    dump(response_path, response)
+                    observed["model_version"] = response.get("modelVersion")
+                    observed["usage"] = response.get("usageMetadata", {})
+                    observed["max_output_tokens"] = limit
+                    if not observed["model_version"]:
+                        raise RuntimeError("Model version not returned")
+                    candidates = response.get("candidates") or []
+                    if len(candidates) == 1 and candidates[0].get("finishReason") == "MAX_TOKENS" and limit == 512:
+                        observed["attempts"].append({"status": "MAX_TOKENS", "max_output_tokens": limit})
+                        time.sleep(interval)
+                        continue
+                    observed["calls"] = select(response, {tool["name"] for tool in tools})
+                    break
             except (RuntimeError, KeyError, TypeError, ValueError) as exc:
                 observed["errors"].append(str(exc) if isinstance(exc, RuntimeError) else "Invalid response structure")
             rows[row["id"]] = observed
