@@ -88,6 +88,8 @@ message IDs, thinking signatures, and account and rate-limit details are replace
 with placeholders, in tool results too. The host name is matched in its own case only,
 so that one which is also a word doesn't garble the text. The init and result events keep only
 listed fields. Tool calls, answers, versions, usage and cost are kept. Scores come from the original events.
+Sessions sometimes load one of Claude Code's own skills. Its text is replaced with a short marker that
+names the skill; the check-wheels text is kept.
 
 Hit rate is positives with any wheelgap invocation / completed positives.
 False-trigger rate is negatives with any invocation / completed negatives.
@@ -98,31 +100,44 @@ The skill arm scores the check-wheels Skill invocation only.
 Redaction can miss something, so review the logs before publishing them. Record the
 tested repository revision along with both result directories when submitting.
 
-## Recorded MCP selection experiment (12 December 2026)
+## Recorded results (23 December 2026)
 
-See [results/2026-12-12/comparison.json](results/2026-12-12/comparison.json)
-for the complete comparison and the adjacent baseline and candidate
-directories for exact model, descriptions, settings, prompts, scores and
-raw responses. Requests use the shared settings recorded in results.json;
-per-attempt output token overrides are preserved in requests.jsonl.
+Three arms of 40 prompts each, run at `ba536d0` with Claude Code 2.1.357, its own login and
+`claude-haiku-5-5`, with up to 6 turns and four sessions at a time. All 120 sessions
+completed without errors. The two skill arms differ only in the skill's `description`.
 
-| Metric | Baseline | Candidate |
-| --- | ---: | ---: |
-| Completed | 40/40 | 40/40 |
-| Hit rate | 100% | 100% |
-| False-trigger rate | 0% | 5% |
-| Appropriate-tool rate | 85% | 80% |
+| Prompts (positive / negative) | Skill, old description | Skill, new description | MCP: any tool | MCP: appropriate tool |
+| --- | ---: | ---: | ---: | ---: |
+| Install failure (5 / 5) | 4 | 5 | 5 | 4 |
+| Compatibility (5 / 5) | 5 | 5 | 5 | 5 |
+| Dependency change (5 / 5) | 2 | 3 | 4 | 4 |
+| Release and targets (5 / 5) | 2 | 4 | 5 | 4 |
+| **All (20 / 20)** | **13** | **17** | **19** | **17** |
 
-The candidate appended a trigger/boundary clarification to check_package.
-It performed worse, so the production description is unchanged. The exact
-tested wording remains in the archived experiment and evidence. This measures direct
-API function selection using the full MCP catalogue; it does not measure
-Claude Code skill loading, tool execution or wheel-check correctness.
-The model version is provider-reported, not an immutable deployment ID.
-A single run per arm is descriptive evidence, not statistical significance.
-Service errors were retried with bounded backoff; truncated responses were
-retried once with a higher output limit, under the same policy in both arms.
+The numbers are positive prompts where the skill or a tool was selected. For the skill, a hit is also the
+appropriate tool. There were no false triggers in any arm (0 of 20).
 
-The recorded experiment used the separate, pinned [evaluation runner](https://github.com/AdityaSreevatsaK/wheelgap/blob/09bb639fd79e3df5d44f8eb2fa8c24625d5b556d/scripts/agent_eval_gemini.py) in the contributor's fork, rather than the Claude Code runner above. The provider and model version are recorded in the results, and the exact requests and raw responses permit offline verification. The provider-specific experimental runner and workflows are not part of this PR's maintained code.
+The new description did better, so the check-wheels skill now uses it. The MCP descriptions are unchanged.
+These prompts were still missed:
 
-Review the source and recorded configuration, use an isolated environment with authorised credentials and quota, and reproduce with the same prompts, settings and description variants. No live calls are made in CI.
+- **Skill, new description:** `3-p1` ("Add httpx to the project."), `3-p3` (compare the wheels in the old and
+  new `uv.lock`) and `4-p3` (are the requirements ready for CPython 3.15.0 on Linux x86_64). The old
+  description missed these and `1-p4`, `3-p5`, `4-p1` and `4-p2`.
+- **MCP:** `3-p3` selected no wheelgap tool. `1-p3` (a Windows ARM build asks for Microsoft Visual C++) and
+  `4-p4` (do the existing wheels cover 3.14t) selected only tools that aren't listed as expected for them.
+
+What these results don't show:
+
+- There is one run per arm, so the differences are descriptive, not statistically significant.
+- The new description was written after looking at the old one's misses on these same prompts, so its gain may
+  overstate what new prompts would show.
+- `Bash`, `Edit` and `Write` were not offered, so sessions may behave differently from ordinary ones.
+- Only one model was tested.
+- Selection is measured, not whether a check was carried out or its answer was correct.
+- The transcripts are redacted, as described above, not raw.
+
+Each folder in [results/2026-12-23](results/2026-12-23) has `results.json` (model, version, date, settings,
+the exact skill and tool text, and scores) and `transcripts.jsonl` (every saved event of every session, with
+its `prompt_id`). `tests/test_agent_eval_evidence.py` recomputes the scores from the transcripts.
+
+An earlier run called Gemini through a direct API; it was replaced because that wasn't the agreed method.
