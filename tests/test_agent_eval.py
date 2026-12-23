@@ -1,7 +1,9 @@
 """Offline checks for the manual agent-selection benchmark."""
 
+import argparse
 import importlib.util
 import json
+import subprocess
 import threading
 from pathlib import Path
 
@@ -127,6 +129,32 @@ def test_saved_transcripts_are_redacted_but_still_scorable(tmp_path):
     assert "[workspace]" in text["text"]
     assert call["input"] == {"skill": "check-wheels"}
     assert call["id"] == answer["tool_use_id"]
+
+
+def test_host_name_redaction_leaves_ordinary_words(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluation.platform, "node", lambda: "BUILD")
+    assert evaluation.Redactor(tmp_path).text("a build on BUILD") == "a build on [host]"
+
+
+@pytest.mark.parametrize("surface", ["skill", "mcp"])
+def test_file_tools_are_offered_but_not_allowed_everywhere(surface, tmp_path, monkeypatch):
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(evaluation.subprocess, "run", fake_run)
+    args = argparse.Namespace(
+        surface=surface, claude="claude", model="m", turns=1, budget=1, auth="login", timeout=1, output=tmp_path
+    )
+    prompt = {"id": "x", "prompt": "Hello", "positive": False, "expected_tools": []}
+    evaluation.run_session(args, prompt, "skill", TOOLS, "")
+    options = dict(zip(commands[0], commands[0][1:], strict=False))
+    assert {"Read", "Glob", "Grep"} <= set(options["--tools"].split(","))
+    # A bare Read rule would let a session read any file on the machine.
+    assert not any(tool in options["--allowedTools"] for tool in ("Read", "Glob", "Grep"))
+    assert options["--permission-mode"] == "dontAsk"
 
 
 def test_a_failure_stops_new_sessions_and_keeps_prompt_order():

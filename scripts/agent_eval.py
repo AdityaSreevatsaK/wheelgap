@@ -23,6 +23,9 @@ PROMPTS = ROOT / "tests" / "agent-evals" / "prompts.jsonl"
 SKILL = ROOT / "integrations" / "claude-code" / "skills" / "check-wheels" / "SKILL.md"
 STUB = Path(__file__).with_name("agent_eval_stub.py")
 PREFIX = "mcp__wheelgap__"
+# Looking at files must be possible, or a wheelgap call could be the model's only way to do anything.
+FILE_TOOLS = ["Read", "Glob", "Grep"]
+BUILTIN_TOOLS = {"skill": [*FILE_TOOLS, "Skill"], "mcp": FILE_TOOLS}
 # What the init event reports as apiKeySource for each --auth choice.
 KEY_SOURCES = {"login": "none", "api-key": "ANTHROPIC_API_KEY"}
 
@@ -87,6 +90,11 @@ def load_prompts(path):
         if not row["id"].replace("-", "").isalnum():
             raise ValueError("unsafe prompt ID")
     return rows
+
+
+def prompt_hash(path):
+    """The SHA-256 with LF line endings, so a Windows checkout gives the same value as a Linux one."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def select_prompts(prompts, ids):
@@ -161,10 +169,11 @@ class Redactor:
         places |= {path.resolve(): label for path, label in places.items()}
         ordered = sorted(places.items(), key=lambda item: len(str(item[0])), reverse=True)
         self.patterns = [(path_pattern(path), label) for path, label in ordered if path.name]
-        for name, label in ((home.name, "[user]"), (platform.node(), "[host]")):
+        # The host name keeps its case: one such as "BUILD" would otherwise replace an ordinary word.
+        for name, label, flags in ((home.name, "[user]", re.IGNORECASE), (platform.node(), "[host]", 0)):
             if name:
                 word = rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])"
-                self.patterns.append((re.compile(word, re.IGNORECASE), label))
+                self.patterns.append((re.compile(word, flags), label))
         self.patterns += [(UUID, "[id]"), (EMAIL, "[email]"), (LIMIT_RESET, r"\1[reset time]")]
         self.ids = {}
 
@@ -335,7 +344,6 @@ def run_session(args, prompt, skill, tools, instructions):
             skill_dir = project / ".claude" / "skills" / "check-wheels"
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text(skill, encoding="utf-8", newline="\n")
-            available = "Skill"
             allowed = "Skill"
         else:
             schema = workspace / "schema.json"
@@ -344,7 +352,6 @@ def run_session(args, prompt, skill, tools, instructions):
                 "command": sys.executable,
                 "args": [str(STUB), str(schema)],
             }
-            available = ""
             allowed = ",".join(PREFIX + tool["name"] for tool in tools)
         config_file = workspace / "mcp.json"
         dump(config_file, config)
@@ -367,7 +374,9 @@ def run_session(args, prompt, skill, tools, instructions):
             "--setting-sources",
             "project",
             "--tools",
-            available,
+            ",".join(BUILTIN_TOOLS[args.surface]),
+            # Not the file tools: allowing them by name would open every path. Without a rule, dontAsk
+            # permits reads in the working directory and denies the rest.
             "--allowedTools",
             allowed,
             "--permission-mode",
@@ -469,10 +478,11 @@ def run(args):
         "label": args.label,
         "partial": len(prompts) < len(every_prompt),
         "prompt_ids": [prompt["id"] for prompt in prompts],
-        "prompt_sha256": hashlib.sha256(PROMPTS.read_bytes()).hexdigest(),
+        "prompt_sha256": prompt_hash(PROMPTS),
         "changes": changes,
         "skill": skill,
         "tools": tools,
+        "builtin_tools": BUILTIN_TOOLS[args.surface],
         "instructions": instructions,
         "per_prompt_budget_usd": args.budget,
         "timeout_seconds": args.timeout,
@@ -512,7 +522,7 @@ def main():
     parser.add_argument("--claude", default="claude")
     parser.add_argument("--budget", type=float, required=True, help="Estimated USD cap per prompt")
     parser.add_argument("--timeout", type=int, default=60)
-    parser.add_argument("--turns", type=int, default=3)
+    parser.add_argument("--turns", type=int, default=6)
     parser.add_argument("--concurrency", type=int, default=4, help="Sessions to run side by side")
     parser.add_argument("--execute", action="store_true")
     return run(parser.parse_args())

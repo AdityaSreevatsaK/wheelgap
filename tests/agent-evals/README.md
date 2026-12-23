@@ -25,11 +25,21 @@ authenticates with `--auth`:
 
 Both pass an allowlist of environment variables. With `login`, the session can
 see your home directory, so its isolation rests on Claude Code's own options:
-`--setting-sources project`, `--strict-mcp-config` and `--tools`. They are not an
-operating-system sandbox. Don't use `login` where managed settings or plugins are
-installed, or where a `CLAUDE.md` or `.claude` folder sits above the system temp
+`--setting-sources project`, `--strict-mcp-config`, `--tools` and
+`--permission-mode dontAsk`. They are not an operating-system sandbox.
+Don't use `login` where managed settings or plugins are installed, or where a `CLAUDE.md` or `.claude` folder sits above the system temp
 directory, which holds the synthetic projects. Check the init event of a pilot
 for skills, plugins and MCP servers that are not Claude Code's own.
+
+Both surfaces offer Claude Code's `Read`, `Glob` and `Grep`, so a wheelgap call is not
+the model's only way to act; the skill surface adds `Skill`. They reach only the
+synthetic project: `dontAsk` denies reads outside the working directory, because no
+rule allows the file tools by name. A denied read is listed under
+`permission_denials` and is not an error.
+
+`Bash`, `Edit` and `Write` are not offered. The check-wheels skill needs a shell to
+do its work, so a session can select it but not carry it out, and a model that would
+normally run a command first can't. Only the selection is measured.
 
 Use a full model ID, and authorise the cost before running. Replace MODEL_ID
 and CAP with your approved values. CAP is the estimated USD cap per prompt,
@@ -56,10 +66,14 @@ The MCP surface takes `tools` (descriptions by tool name) and `instructions`; th
 skill surface takes `skill_description`. Keep all other settings and versions the
 same in both arms.
 
-Sessions run four at a time (`--concurrency`), and rows are saved in prompt order.
+Sessions have up to 6 turns (`--turns`), so that looking at files first doesn't hide a
+later selection. They run four at a time (`--concurrency`), and rows are saved in
+prompt order.
 Each output directory contains metadata.json, per-prompt JSONL events and stderr,
 and results.json with the complete skill content, tool schemas, server instructions,
-model ID, client version, date, authentication, budget and per-group counts.
+available built-in tools, model ID, client version, date, authentication, budget and
+per-group counts. `prompt_sha256` is taken with LF line endings, so it is the same on
+every platform.
 
 A session that stops at the turn limit (`"stop": "error_max_turns"`) counts, since
 its selections were already made. Failures (authentication, another model, a skill
@@ -71,8 +85,9 @@ be presented as a full comparison.
 Saved events and stderr are redacted, not byte-for-byte raw: home, temp, checkout
 and workspace paths, the user and host names, email addresses, session, request and
 message IDs, thinking signatures, and account and rate-limit details are replaced
-with placeholders. The init and result events keep only listed fields. Tool calls,
-answers, versions, usage and cost are kept. Scores come from the original events.
+with placeholders, in tool results too. The host name is matched in its own case only,
+so that one which is also a word doesn't garble the text. The init and result events keep only
+listed fields. Tool calls, answers, versions, usage and cost are kept. Scores come from the original events.
 
 Hit rate is positives with any wheelgap invocation / completed positives.
 False-trigger rate is negatives with any invocation / completed negatives.
