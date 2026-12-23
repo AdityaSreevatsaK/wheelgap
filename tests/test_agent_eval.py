@@ -2,7 +2,10 @@
 
 import importlib.util
 import json
+import threading
 from pathlib import Path
+
+import pytest
 
 from wheelgap.mcp import TOOLS
 
@@ -30,11 +33,12 @@ def test_balanced_prompts_and_real_tool_names():
     )
 
 
-def transcript(surface, name):
+def transcript(surface, name, result=None, exit_code=0, model="model-version"):
     init = {
         "type": "system",
         "subtype": "init",
         "model": "model-version",
+        "apiKeySource": "none",
         "skills": ["check-wheels"],
         "mcp_servers": [{"name": "wheelgap", "status": "connected"}],
     }
@@ -43,10 +47,11 @@ def transcript(surface, name):
         content.append({"type": "tool_use", "name": name, "input": {"skill": "check-wheels"}})
     events = [
         init,
-        {"type": "assistant", "message": {"content": content}},
-        {"type": "result", "subtype": "success", "is_error": False},
+        {"type": "assistant", "message": {"model": model, "content": content}},
+        {"type": "result", **(result or {"subtype": "success", "is_error": False})},
     ]
-    return evaluation.selection("\n".join(json.dumps(event) for event in events), surface, "model-version", 0)
+    stdout = "\n".join(json.dumps(event) for event in events)
+    return evaluation.selection(stdout, surface, "model-version", exit_code, "login")
 
 
 def test_selection_counts_events_not_claims():
@@ -54,7 +59,97 @@ def test_selection_counts_events_not_claims():
     assert transcript("mcp", "mcp__wheelgap__check_package")["calls"] == ["check_package"]
     assert transcript("skill", "Skill")["calls"] == ["check-wheels"]
     assert transcript("mcp", "Skill")["calls"] == []
-    assert evaluation.selection("", "mcp", "model-version", 1)["errors"]
+    assert evaluation.selection("", "mcp", "model-version", 1, "login")["errors"]
+
+
+def test_turn_limit_is_an_observation():
+    result = {"subtype": "error_max_turns", "is_error": True}
+    row = transcript("mcp", "mcp__wheelgap__check_package", result, exit_code=1)
+    assert (row["calls"], row["errors"], row["stop"]) == (["check_package"], [], "error_max_turns")
+
+
+@pytest.mark.parametrize(
+    ("result", "exit_code", "model"),
+    [
+        # As Claude Code 2.1.357 reports an API error: an error despite the subtype.
+        ({"subtype": "success", "is_error": True, "api_error_status": 404}, 1, "<synthetic>"),
+        ({"subtype": "error_max_budget_usd", "is_error": True}, 1, "model-version"),
+        ({"subtype": "success", "is_error": False}, 124, "model-version"),
+        ({"subtype": "success", "is_error": False}, 0, "another-model"),
+    ],
+)
+def test_failed_sessions_are_errors_not_missing_calls(result, exit_code, model):
+    assert transcript("mcp", None, result, exit_code, model)["errors"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"C:\Users\Some.One\x",
+        r"c:\\users\\some.one\\x",
+        "C:/Users/Some.One/x",
+        "/c/Users/Some.One/x",
+        "/mnt/c/Users/Some.One/x",
+    ],
+)
+def test_path_redaction_covers_every_spelling(path):
+    pattern = evaluation.path_pattern(r"C:\Users\Some.One")
+    assert "one" not in pattern.sub("[home]", f"see {path}").lower()
+
+
+def test_saved_transcripts_are_redacted_but_still_scorable(tmp_path):
+    home = str(Path.home())
+    session = "0b8f2c1e-1111-4222-8333-944455556666"
+    tool = "toolu_01ABCDEFGHIJKLMNOPQRST"
+    events = [
+        {"type": "system", "subtype": "init", "model": "m", "cwd": home, "new_field": home, "skills": ["check-wheels"]},
+        {
+            "type": "assistant",
+            "session_id": session,
+            "message": {
+                "content": [
+                    {"type": "text", "text": f"In {tmp_path / 'project'}, write to a.person@example.com"},
+                    {"type": "tool_use", "id": tool, "name": "Skill", "input": {"skill": "check-wheels"}},
+                    {"type": "tool_result", "tool_use_id": tool, "content": json.dumps({"path": home, "id": session})},
+                ]
+            },
+        },
+        {"type": "rate_limit_event", "rate_limit_info": {"resetsAt": 1234567890}},
+        {"type": "result", "total_cost_usd": 0.5, "credential_expires_at": "2030-01-01", "result": "limit; resets 3pm"},
+    ]
+    redactor = evaluation.Redactor(tmp_path)
+    saved = redactor.transcript("\n".join(json.dumps(event) for event in events) + f"\nnot JSON {home}")
+    for private in (home, json.dumps(home)[1:-1], session, tool, "a.person", "1234567890", "2030-01-01", "3pm"):
+        assert private not in saved
+    init, assistant, _, result = (json.loads(line) for line in saved.splitlines()[:4])
+    assert (init["model"], init["skills"], result["total_cost_usd"]) == ("m", ["check-wheels"], 0.5)
+    text, call, answer = assistant["message"]["content"]
+    assert "[workspace]" in text["text"]
+    assert call["input"] == {"skill": "check-wheels"}
+    assert call["id"] == answer["tool_use_id"]
+
+
+def test_a_failure_stops_new_sessions_and_keeps_prompt_order():
+    prompts = [{"id": name} for name in "abcdef"]
+    started, saves = [], []
+    both_running = threading.Barrier(2, timeout=30)
+    failure_saved = threading.Event()
+
+    def session(prompt):
+        started.append(prompt["id"])
+        both_running.wait()
+        if prompt["id"] == "a":
+            assert failure_saved.wait(30)
+        return {**prompt, "errors": ["failed"] if prompt["id"] == "b" else []}
+
+    def save(rows):
+        saves.append([row["id"] for row in rows])
+        failure_saved.set()
+
+    rows = evaluation.run_all(prompts, session, 2, save)
+    assert sorted(started) == ["a", "b"]
+    assert [row["id"] for row in rows] == ["a", "b"]
+    assert saves == [["b"], ["a", "b"]]
 
 
 def test_metrics_exclude_errors_and_show_denominators():
