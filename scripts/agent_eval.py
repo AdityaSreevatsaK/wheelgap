@@ -72,6 +72,7 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 LIMIT_RESET = re.compile(r"(\blimit\b[^\n]*?)\bresets\b[^\n]*", re.IGNORECASE)
 API_ID = re.compile(r"\b(toolu|srvtoolu|msg|req)_[A-Za-z0-9]{16,}\b")
 REDACTED = "[redacted]"
+SKILL_FOLDER = re.compile(r"Base directory for this skill: [^\n]*[\\/]([^\\/\s]+)")
 
 
 def dump(path, value):
@@ -176,6 +177,7 @@ class Redactor:
                 self.patterns.append((re.compile(word, flags), label))
         self.patterns += [(UUID, "[id]"), (EMAIL, "[email]"), (LIMIT_RESET, r"\1[reset time]")]
         self.ids = {}
+        self.loaded_skill = "unknown"
 
     def text(self, value):
         for pattern, label in self.patterns:
@@ -194,9 +196,29 @@ class Redactor:
             return self.text(value)
         return value
 
+    def skill_body(self, block):
+        """Keep the check-wheels text; Claude Code's own skills are not ours to publish."""
+        if block.get("type") != "text":
+            return block
+        folder = SKILL_FOLDER.match(block["text"])
+        if folder and folder[1] == "check-wheels":
+            return block
+        return {**block, "text": f"[text of the {folder[1] if folder else self.loaded_skill} skill removed]"}
+
     def event(self, event):
         if not isinstance(event, dict):
             return self.value(event)
+        if event.get("type") == "user":
+            result = event.get("tool_use_result")
+            if isinstance(result, dict) and "commandName" in result:
+                self.loaded_skill = result["commandName"]
+            # Claude Code passes a loaded skill to the model as a synthetic user message.
+            if event.get("isSynthetic"):
+                message = event["message"]
+                content = message["content"]
+                if isinstance(content, str):
+                    content = [{"type": "text", "text": content}]
+                event = {**event, "message": {**message, "content": [self.skill_body(block) for block in content]}}
         if event.get("type") == "rate_limit_event":
             return {"type": "rate_limit_event", "details": REDACTED}
         if event.get("type") == "system" and event.get("subtype") == "init":

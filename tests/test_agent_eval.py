@@ -131,6 +131,26 @@ def test_saved_transcripts_are_redacted_but_still_scorable(tmp_path):
     assert call["id"] == answer["tool_use_id"]
 
 
+def test_only_the_check_wheels_skill_text_is_saved(tmp_path):
+    def load(name, text):
+        return [
+            {"type": "user", "tool_use_result": {"success": True, "commandName": name}},
+            {"type": "user", "isSynthetic": True, "message": {"content": [{"type": "text", "text": text}]}},
+        ]
+
+    folder = "Base directory for this skill: C:\\some where\\"
+    events = [
+        *load("check-wheels", f"{folder}check-wheels\n\nOur text"),
+        *load("run", f"{folder}run\n\nBundled text"),
+        *load("debug", "Bundled text without a folder"),
+    ]
+    saved = evaluation.Redactor(tmp_path).transcript("\n".join(json.dumps(event) for event in events))
+    assert "Our text" in saved
+    assert "Bundled" not in saved
+    assert "the run skill removed" in saved
+    assert "the debug skill removed" in saved
+
+
 def test_host_name_redaction_leaves_ordinary_words(tmp_path, monkeypatch):
     monkeypatch.setattr(evaluation.platform, "node", lambda: "BUILD")
     assert evaluation.Redactor(tmp_path).text("a build on BUILD") == "a build on [host]"
