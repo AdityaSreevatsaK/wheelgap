@@ -27,9 +27,10 @@ Both pass an allowlist of environment variables. With `login`, the session can
 see your home directory, so its isolation rests on Claude Code's own options:
 `--setting-sources project`, `--strict-mcp-config`, `--tools` and
 `--permission-mode dontAsk`. They are not an operating-system sandbox.
-Don't use `login` where managed settings or plugins are installed, or where a `CLAUDE.md` or `.claude` folder sits above the system temp
-directory, which holds the synthetic projects. Check the init event of a pilot
-for skills, plugins and MCP servers that are not Claude Code's own.
+Don't use `login` where managed settings or plugins are installed, or where a
+`CLAUDE.md` or `.claude` folder sits above the system temp directory, which
+holds the synthetic projects. Check the init event of a pilot for skills,
+plugins and MCP servers that are not Claude Code's own.
 
 Both surfaces offer Claude Code's `Read`, `Glob` and `Grep`, so a wheelgap call is not
 the model's only way to act; the skill surface adds `Skill`. They reach only the
