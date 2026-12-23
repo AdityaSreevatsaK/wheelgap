@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import ClassVar, Literal, overload
 
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from . import origin, pypi
 from .check import (
@@ -273,9 +274,15 @@ def _result(
     shared_version = next(iter(unique_versions)) if len(unique_versions) == 1 else None
     via = via or {}
     direct_via = direct_via or {}
+    # Pythons resolved apart (a pin, a range, or a bare name whose latest release leaves one out) keep the version on
+    # each resolution, not on pkg: give the one they share, or the newest (#1080).
+    versions = {v.version for v in pkg.variants if v.version}
+    version = pkg.version or (
+        next(iter(versions)) if len(versions) == 1 else max(versions, key=_version_key, default=None)
+    )
     result = Result(
         pkg.name,
-        pkg.version,
+        version,
         statuses,
         tuple(dict.fromkeys(f for variant in pkg.variants for f in variant.files or ())),
         # With several Pythons, a lookup that went wrong records its error on each resolution, not on pkg.
@@ -302,6 +309,13 @@ def _result(
     return result
 
 
+def _version_key(text: str) -> tuple[int, Version | str]:
+    try:
+        return (1, Version(text))
+    except InvalidVersion:
+        return (0, text)
+
+
 def _package_targets(targets: Sequence[Target] | None) -> list[Target]:
     resolved = list(targets) if targets is not None else make_targets()
     if not resolved:
@@ -316,10 +330,12 @@ def check_packages(
     workers: int = 16,
     pyodide_locks: Iterable[PyodideLock] = (),
     deps: bool = False,
+    uv_names: Iterable[str] = (),
 ) -> list[Result]:
     """Check several packages, looking their files up on the index in parallel.
 
     Each package is a name ("numpy", the latest release) or a (name, version) pair.
+    uv_names are the packages uv builds, checked under uv's Requires-Python rule rather than pip's (as --from-log does).
     deps=True also checks everything they install, resolved for each target from PyPI's metadata as --deps does:
     one Result per package in the tree, with `via` giving each gap target's path from a package passed in. A tree
     that can't be resolved raises the DepsError (a SourceError) the command line reports.
@@ -347,6 +363,8 @@ def check_packages(
         )
         resolve_deps(source, targets)
         fill_all(source.packages, workers=workers, pythons=pythons)
+        if uv := {canonicalize_name(n) for n in uv_names}:
+            restore_uv_python_files([p for p in source.packages if canonicalize_name(p.name) in uv], pythons)
         rows = [r for r in check([source], targets) if r.needed]
         issues = explain_issues_urls(rows, [source])
         return [
@@ -363,6 +381,8 @@ def check_packages(
         ]
     source = Source("api", pkgs, pypi_only=True)
     fill_all(pkgs, workers=workers, pythons=pythons)
+    if uv := {canonicalize_name(n) for n in uv_names}:
+        restore_uv_python_files([p for p in pkgs if canonicalize_name(p.name) in uv], pythons)
     issues = explain_issues_urls(pkgs, [source])
     results = []
     for pkg in pkgs:

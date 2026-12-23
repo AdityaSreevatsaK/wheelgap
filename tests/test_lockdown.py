@@ -289,7 +289,6 @@ def test_requirements_without_their_dependencies_are_incomplete(capsys, fake_pyp
             "a pylock.toml or a requirements file, not Pipfile.lock: what its installer can be told to refuse",
         ),
         (["pixiproj"], None, None, "not pixi.lock: what its installer can be told to refuse at install time"),
-        (["pdmproj"], None, None, "not pdm.lock: what its installer can be told to refuse at install time"),
         ([], "--only-binary :all:\nfixme==1.0\n", None, "it has --only-binary or --no-binary lines"),
         # Turned off explicitly, or naming only a package not in the lock: still settings the new keys would clash with.
         ([], None, "[tool.uv]\nno-build = false\n", "pyproject.toml sets no-build"),
@@ -1093,15 +1092,22 @@ def test_the_gate_without_build_settings_asks_for_the_plan(capsys, monkeypatch, 
     assert code == 0 and gate == {"settings": None}
 
 
-@pytest.mark.parametrize("inputs", [["pdmproj"], ["uvproj/uv.lock", "uvproj/uv.lock"]])
-def test_the_gate_refuses_what_lockdown_cant_plan_for(capsys, fixtures, monkeypatch, inputs):
+@pytest.mark.parametrize(
+    ("inputs", "why"),
+    [
+        # lockdown plans a pdm.lock, but its settings are in pyproject.toml, which the gate doesn't apply
+        (["pdmproj"], "run wheelgap lockdown on it for the plan"),
+        (["uvproj/uv.lock", "uvproj/uv.lock"], "--lockdown"),
+    ],
+)
+def test_the_gate_refuses_what_lockdown_cant_plan_for(capsys, fixtures, monkeypatch, inputs, why):
     _, gate = _gate(capsys, monkeypatch, *[str(fixtures / i) for i in inputs], *LINUX_MUSL)
-    assert set(gate) == {"refused"} and "--lockdown" in gate["refused"]
+    assert set(gate) == {"refused"} and why in gate["refused"]
 
 
 def test_the_gate_refuses_a_poetry_lock_or_pylock_whose_settings_it_cant_see(capsys, fixtures, monkeypatch, tmp_path):
-    # --lockdown plans for a poetry.lock, but its settings live in poetry.toml, which the check doesn't apply: a gate
-    # there would pass every build, so the Action's input refuses it.
+    # --lockdown plans for a poetry.lock, and the check applies its poetry.toml, but the Action's input doesn't plan
+    # the allow lines for it yet, so it refuses it.
     lock = _poetry_project(tmp_path, _poetry_package("native", "1.0", ["native-1.0.tar.gz"]))
     _, gate = _gate(capsys, monkeypatch, lock, *LINUX_MUSL)
     assert set(gate) == {"refused"} and "takes a project's uv.lock or a requirements file" in gate["refused"]
@@ -1290,8 +1296,8 @@ def test_poetry_lock_gets_poetry_toml_keys(capsys, tmp_path):
     assert "Poetry 2.0 and 2.1 let only-binary's :all: win over a name in no-binary" in out
     assert "POETRY_INSTALLER_ONLY_BINARY and POETRY_INSTALLER_NO_BINARY, where they're set" in out
     assert "with its global settings, not poetry.toml's" in out
-    assert "wheelgap doesn't read poetry.toml's installer settings, so `wheelgap --fail-on missing` can't be" in out
-    assert "is the gate" not in out
+    assert "Once they're in poetry.toml, `wheelgap --fail-on missing`" in out and "is the gate" in out
+    assert "wheelgap reads poetry.toml only, not POETRY_INSTALLER_ONLY_BINARY" in out
 
 
 def test_poetry_lock_package_from_another_index_with_no_files_is_unknown(capsys, tmp_path):
@@ -1340,18 +1346,262 @@ def test_poetry_lock_json(capsys, tmp_path):
     [
         ('[installer]\nno-binary = ["x"]\n', "poetry.toml sets installer.no-binary"),
         ("[installer]\nonly-binary = false\n", "poetry.toml sets installer.only-binary"),
-        ("not toml [", "poetry.toml sets installer.no-binary, installer.only-binary"),
+        ("not toml [", "poetry.toml: can't read it for its installer settings"),
     ],
 )
 def test_poetry_lock_with_binary_settings_is_refused(capsys, tmp_path, poetry_toml, message):
-    # The check doesn't apply poetry.toml's settings, so a plan over them would be wrong.
+    # Settings already in poetry.toml change what the check sees, so --lockdown plans only without them.
     lock = _poetry_project(tmp_path, *POETRY_LOCK, poetry_toml=poetry_toml)
     code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
     assert code == 2 and out == "" and message in err
 
 
+def _poetry_gate(capsys, lock):
+    code, out, err = run(capsys, lock, *LINUX_WIN, "--offline", "--fail-on", "missing", "--json")
+    statuses = {}
+    for row in json.loads(out)["packages"]:
+        statuses[row["name"]] = sorted(set(row["results"].values()))
+    return code, statuses, err
+
+
+SDIST_ONLY_AND_WHEEL = (
+    POETRY_LOCK[0],
+    POETRY_LOCK[1],
+    _poetry_package("Other_Sdist", "1.0", ["Other_Sdist-1.0.tar.gz"]),
+)
+
+
+@pytest.mark.parametrize(
+    "poetry_toml,code,statuses",
+    [
+        # No poetry.toml: both sdist-only packages build, and nothing fails.
+        (None, 0, {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]}),
+        # The plan's keys: the listed package still builds, the new one is refused (Poetry 2.2.0 on).
+        (
+            '[installer]\nonly-binary = [":all:"]\nno-binary = ["sdistonly"]\n',
+            1,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["missing"]},
+        ),
+        # As a string, as POETRY_INSTALLER_* would give it: names are canonicalized, true is :all:.
+        (
+            '[installer]\nonly-binary = "true"\nno-binary = "SdistOnly, other-sdist"\n',
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+        # A package list: only the named package is refused a build.
+        (
+            '[installer]\nonly-binary = ["other-sdist"]\n',
+            1,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["missing"]},
+        ),
+        # Poetry matches a list's names as written, so a non-canonical one names nothing.
+        (
+            '[installer]\nonly-binary = [":all:"]\nno-binary = ["SdistOnly", "other-sdist"]\n',
+            1,
+            {"SdistOnly": ["missing"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+        # no-binary takes the wheel away: haswheel builds from its sdist.
+        (
+            '[installer]\nno-binary = [":all:"]\n',
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["source"], "Other_Sdist": ["source"]},
+        ),
+        # false is no list, as in Poetry.
+        (
+            "[installer]\nonly-binary = false\n",
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+    ],
+)
+def test_poetry_toml_settings_gate_the_check(capsys, tmp_path, poetry_toml, code, statuses):
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml=poetry_toml)
+    got_code, got, err = _poetry_gate(capsys, lock)
+    assert (got_code, got) == (code, statuses)
+    if poetry_toml is None or "false" in poetry_toml:
+        assert "poetry.toml's installer" not in err
+    else:
+        assert "poetry.toml's installer." in err and "POETRY_INSTALLER_ONLY_BINARY" in err
+
+
+@pytest.mark.parametrize(
+    "poetry_toml,code,statuses",
+    [
+        # A list item that isn't a string stays in Poetry's set and names no package (#1050).
+        (
+            "[installer]\nno-binary = [1]\n",
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+        (
+            '[installer]\nno-binary = ["haswheel", 1, true]\n',
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["source"], "Other_Sdist": ["source"]},
+        ),
+        # Poetry reads a table by its keys, so this one names sdistonly.
+        (
+            "[installer]\nonly-binary = {sdistonly = 1}\n",
+            1,
+            {"SdistOnly": ["missing"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+        (
+            '[installer]\nonly-binary = {":all:" = true}\n',
+            1,
+            {"SdistOnly": ["missing"], "haswheel": ["wheel"], "Other_Sdist": ["missing"]},
+        ),
+        # An empty table is no list, like an empty list.
+        (
+            "[installer]\nonly-binary = {}\n",
+            0,
+            {"SdistOnly": ["source"], "haswheel": ["wheel"], "Other_Sdist": ["source"]},
+        ),
+    ],
+)
+def test_poetry_toml_odd_values_are_read_as_poetry_reads_them(capsys, tmp_path, poetry_toml, code, statuses):
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml=poetry_toml)
+    got_code, got, _ = _poetry_gate(capsys, lock)
+    assert (got_code, got) == (code, statuses)
+
+
+def test_poetry_toml_note_says_poetry_1_ignores_only_binary(capsys, tmp_path):
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nonly-binary = ["other-sdist"]\n')
+    assert "; Poetry 1.x ignores installer.only-binary" in _poetry_gate(capsys, lock)[2]
+    # Poetry 1.x reads no-binary, so a file with only that key gets no such note.
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nno-binary = ["haswheel"]\n')
+    err = _poetry_gate(capsys, lock)[2]
+    assert "poetry.toml's installer.no-binary applied" in err and "Poetry 1.x" not in err
+
+
+def test_poetry_toml_note_says_when_an_answer_needs_poetry_2_2(capsys, tmp_path):
+    lock = _poetry_project(
+        tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nonly-binary = [":all:"]\nno-binary = ["sdistonly"]\n'
+    )
+    assert "Poetry 2.0 and 2.1 refuse both files" in _poetry_gate(capsys, lock)[2]
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml='[installer]\nonly-binary = ["other-sdist"]\n')
+    err = _poetry_gate(capsys, lock)[2]
+    assert "poetry.toml's installer.only-binary applied" in err and "2.0 and 2.1" not in err
+
+
+@pytest.mark.parametrize(
+    "poetry_toml,message",
+    [
+        ("[installer]\nonly-binary = true\n", "[installer] only-binary must be a string or a list of strings"),
+        ("[installer]\nno-binary = 1\n", "[installer] no-binary must be a string or a list of strings"),
+        ('[installer]\nno-binary = ["haswheel", ["sdistonly"]]\n', "[installer] no-binary must be a string or a list"),
+        ('[installer]\nonly-binary = [{name = "haswheel"}]\n', "[installer] only-binary must be a string or a list"),
+        ('installer = "x"\n', "installer must be a table"),
+        ("not toml [", "can't read it for its installer settings"),
+    ],
+)
+def test_poetry_toml_settings_poetry_would_fail_on_are_an_error(capsys, tmp_path, poetry_toml, message):
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL, poetry_toml=poetry_toml)
+    code, out, err = run(capsys, lock, *LINUX_WIN, "--offline")
+    assert code == 2 and message in err
+
+
+def test_with_the_poetry_toml_keys_in_the_check_is_a_gate(capsys, tmp_path):
+    """The lockdown plan for a poetry.lock, put in poetry.toml, passes --fail-on missing; a new sdist-only package
+    fails it."""
+    lock = _poetry_project(tmp_path, *POETRY_LOCK)
+    _, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
+    (tmp_path / "poetry.toml").write_text("[installer]\n" + _settings(out) + "\n", encoding="utf-8")
+    assert run(capsys, lock, *LINUX_WIN, "--offline", "-q", "--fail-on", "missing")[0] == 0
+    lock = _poetry_project(tmp_path, *SDIST_ONLY_AND_WHEEL)
+    code, out, _ = run(capsys, lock, *LINUX_WIN, "--offline", "-q", "--fail-on", "missing")
+    assert code == 1 and "can't install at all" in out
+
+
 def test_poetry_lock_with_other_poetry_toml_settings(capsys, tmp_path):
     lock = _poetry_project(tmp_path, *POETRY_LOCK, poetry_toml="[virtualenvs]\nin-project = true\n")
+    assert run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")[0] == 0
+
+
+def _pdm_package(name, version, files=(), extra=""):
+    text = f'[[package]]\nname = "{name}"\nversion = "{version}"\ngroups = ["default"]\n'
+    text += "files = [" + ", ".join(f'{{file = "{f}", hash = "sha256:00"}}' for f in files) + "]\n"
+    return text + (extra + "\n" if extra else "") + "\n"
+
+
+def _pdm_project(tmp_path, *packages, pyproject=None, groups=("default",)):
+    head = f"[metadata]\ngroups = [{', '.join(repr(g) for g in groups)}]\n"
+    head += 'strategy = ["cross_platform", "inherit_metadata"]\n\n'
+    (tmp_path / "pdm.lock").write_text(head + "".join(packages), encoding="utf-8")
+    if pyproject is not None:
+        (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    return str(tmp_path / "pdm.lock")
+
+
+PDM_LOCK = (
+    _pdm_package("SdistOnly", "1.0", ["SdistOnly-1.0.tar.gz"]),
+    _pdm_package("haswheel", "2.0", ["haswheel-2.0-py3-none-any.whl", "haswheel-2.0.tar.gz"]),
+    _pdm_package("localdir", "0.1", extra='path = "../localdir"'),
+    _pdm_package("gitdep", "0.1", extra='git = "https://example.com/gitdep"'),
+    _pdm_package("urlwheel", "1.0", extra='url = "https://example.com/urlwheel-1.0-py3-none-any.whl"'),
+)
+INTO_PDM_PYPROJECT = (
+    "add these keys to the [tool.pdm.resolution] table in pyproject.toml beside the lock "
+    "(start the table if there isn't one; PDM 2.15.0 or later):"
+)
+
+
+def test_pdm_lock_gets_pyproject_keys(capsys, tmp_path):
+    # PDM 2.29.8 refuses an sdist under only-binary = [":all:"] unless no-binary names it, and builds path, git, file
+    # and url packages whatever the keys say (checked on a local index with an sdist-only and a wheel package).
+    lock = _pdm_project(tmp_path, *PDM_LOCK)
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
+    assert code == 0
+    assert INTO_PDM_PYPROJECT in out
+    assert _settings(out) == 'only-binary = [":all:"]\nno-binary = ["sdistonly"]'
+    assert "  SdistOnly 1.0  builds on every target → allowed below\n" in out
+    assert "haswheel" not in out and "urlwheel" not in out
+    assert (
+        "PDM builds a git, path or URL dependency whatever these keys say, so it isn't listed: localdir, gitdep." in out
+    )
+    assert "PDM_ONLY_BINARY and PDM_NO_BINARY, where they're set, take the place of these keys." in out
+    assert "A package in no-binary still builds, always from source. What its build needs" in out
+    assert "isolated environment" not in out
+    assert "Then run `pdm lock` and commit pdm.lock" in out
+    assert "wheelgap doesn't read pyproject.toml's [tool.pdm.resolution] keys" in out
+    assert "is the gate" not in out
+
+
+def test_pdm_lock_json(capsys, tmp_path):
+    lock = _pdm_project(tmp_path, *PDM_LOCK)
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--json")
+    data = json.loads(out)
+    _assert_matches_output_schema(data)
+    plan = data["lockdown"]
+    assert code == 0 and (plan["installer"], plan["file"], plan["table"]) == (
+        "pdm",
+        "pyproject.toml",
+        "[tool.pdm.resolution]",
+    )
+    assert plan["settings"] == 'only-binary = [":all:"]\nno-binary = ["sdistonly"]\n' and "command" not in plan
+    assert plan["direct"] == [{"name": "localdir", "source": "path"}, {"name": "gitdep", "source": "git"}]
+    assert plan["narrowed"] is False
+    # A group selection checks only some of the lock, and the plan says so.
+    pyproject = "[tool.pdm.dev-dependencies]\ndev = []\n"
+    _pdm_project(tmp_path, *PDM_LOCK, pyproject=pyproject, groups=("default", "dev"))
+    code, out, _ = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline", "--json", "--no-dev")
+    assert code == 0 and json.loads(out)["lockdown"]["narrowed"] is True
+
+
+@pytest.mark.parametrize(
+    "pyproject,message",
+    [
+        ('[tool.pdm.resolution]\nno-binary = ["x"]\n', "pyproject.toml sets tool.pdm.resolution.no-binary"),
+        ("[tool.pdm.resolution]\nonly-binary = false\n", "pyproject.toml sets tool.pdm.resolution.only-binary"),
+    ],
+)
+def test_pdm_lock_with_binary_settings_is_refused(capsys, tmp_path, pyproject, message):
+    # The check doesn't apply these keys, so a plan over them would be wrong.
+    lock = _pdm_project(tmp_path, *PDM_LOCK, pyproject=pyproject)
+    code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
+    assert code == 2 and out == "" and message in err
+
+
+def test_pdm_lock_with_other_pyproject_settings(capsys, tmp_path):
+    lock = _pdm_project(tmp_path, *PDM_LOCK, pyproject='[tool.pdm.resolution]\nprefer-binary = [":all:"]\n')
     assert run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")[0] == 0
 
 
@@ -1431,13 +1681,24 @@ def test_pylock_source_tree_sharing_a_name_with_an_index_package_with_wheels_is_
 
 
 @pytest.mark.parametrize("flag", ["--write", "--lockdown-format=env"])
-@pytest.mark.parametrize("kind", ["poetry", "pylock"])
-def test_poetry_and_pylock_are_print_only(capsys, tmp_path, flag, kind):
-    lock = _poetry_project(tmp_path, *POETRY_LOCK) if kind == "poetry" else _pylock(tmp_path, *PYLOCK)
+@pytest.mark.parametrize("kind", ["poetry", "pdm", "pylock"])
+def test_print_only_inputs_are_print_only(capsys, tmp_path, flag, kind):
+    if kind == "poetry":
+        lock = _poetry_project(tmp_path, *POETRY_LOCK)
+    elif kind == "pdm":
+        lock = _pdm_project(tmp_path, *PDM_LOCK)
+    else:
+        lock = _pylock(tmp_path, *PYLOCK)
     before = (tmp_path / Path(lock).name).read_bytes()
     code, out, err = run(capsys, "lockdown", lock, *LINUX_WIN, *(["--offline"] if flag != "--write" else []), flag)
     assert code == 2 and out == ""
-    where = "poetry.toml" if kind == "poetry" else "the install command"
+    where = (
+        "poetry.toml"
+        if kind == "poetry"
+        else "[tool.pdm.resolution] in pyproject.toml"
+        if kind == "pdm"
+        else "the install command"
+    )
     assert (
         "takes a uv.lock, not"
         if flag != "--write"

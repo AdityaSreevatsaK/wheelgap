@@ -108,7 +108,7 @@ wheelgap uv.lock -p 3.12,3.13,3.14 -t linux-x86_64,linux-aarch64
 wheelgap example.py --deps -t win-arm64
 wheelgap example.py.lock -t win-arm64
 
-# Diagnose failed pip, uv, Poetry or PDM (-v) wheel builds
+# Diagnose failed pip, uv, Poetry or PDM (-v) wheel builds, or a slow pip or uv install's source builds
 wheelgap --from-log pip-install.log -p 3.13 -t win-arm64
 
 # Resolve a version range separately for each Python
@@ -204,7 +204,7 @@ The docs cover [inputs and dependency selection](https://wheelgap.github.io/whee
 
 Installing a package from source runs that package's own build code on your machine, the way an npm install script does. pnpm now refuses those scripts unless you allow them; uv and pip can refuse to build too (uv's `no-build`, pip's `--only-binary :all:`), but turning that on breaks any install that needs a build somewhere you ship. `wheelgap lockdown` works out which packages really have to build on your targets and prints the settings that refuse every other build (the example at the top).
 
-For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs; for a `poetry.lock`, the `installer.only-binary` and `installer.no-binary` keys for `poetry.toml` (Poetry 2.2.0 or later); for a `pylock.toml`, the same pip options on the install command (pip 26.3 or later). Add `--write` to apply a complete plan: to a uv project's local settings file, or to the requirements file (its `.in` source, if pip-compile generates it). A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. `--lockdown-format env` (or `dockerfile`) prints a uv plan as environment variables for a CI job or a Dockerfile instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. The GitHub Action's `lockdown: true` puts the plan on the run's summary page until then, and runs that gate once they're in ([details](https://wheelgap.github.io/wheelgap/ci/#lockdown)). A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
+For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs; for a `poetry.lock`, the `installer.only-binary` and `installer.no-binary` keys for `poetry.toml` (Poetry 2.2.0 or later); for a `pdm.lock`, the same keys in `[tool.pdm.resolution]` of `pyproject.toml` (PDM 2.15.0 or later); for a `pylock.toml`, the same pip options on the install command (pip 26.3 or later). Add `--write` to apply a complete plan: to a uv project's local settings file, or to the requirements file (its `.in` source, if pip-compile generates it). A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. `--lockdown-format env` (or `dockerfile`) prints a uv plan as environment variables for a CI job or a Dockerfile instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. The GitHub Action's `lockdown: true` puts the plan on the run's summary page until then, and runs that gate once they're in ([details](https://wheelgap.github.io/wheelgap/ci/#lockdown)). A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
 
 ## Targets
 
@@ -215,6 +215,7 @@ Python versions take a trailing `t` for free-threaded builds (`3.14t`). Use `-p 
 ## In CI (GitHub Action)
 
 **After 0.19.0:** `uvx wheelgap@latest init` writes this workflow and a `[tool.wheelgap]` table for you, from the Pythons and platforms your CI and Dockerfiles already name; it shows both and asks first, and never changes a file that's already there ([`wheelgap init`](https://wheelgap.github.io/wheelgap/cli/#init)).
+Pass `--no-action` for [plain shell steps using hash-pinned wheels](https://wheelgap.github.io/wheelgap/ci/#without-the-action).
 
 Or copy this workflow as it is; it works in public and private repositories:
 
@@ -319,7 +320,7 @@ This checks both lockfiles and lists the packages that got worse on a target (a 
 - **Environment markers are respected.** A `pywin32 ; sys_platform == 'win32'` dependency won't show up as a Linux gap. For `uv.lock` the dependency graph is walked per target, so transitive platform-specific packages are handled too. A `uv.lock` limited by `[tool.uv] environments` is checked only where uv installs it: a target outside its environments is an error, not a list of false gaps.
 - **No guessing.** Where wheelgap can't be sure, it says `unknown`, which counts as a gap, rather than guess.
 
-[How it works](https://wheelgap.github.io/wheelgap/how-it-works/) covers version ranges, `--online` and `--offline`, the lookup cache and private indexes, and the [FAQ](https://wheelgap.github.io/wheelgap/faq/) answers "why does it say source when pip installs a wheel?".
+[How it works](https://wheelgap.github.io/wheelgap/how-it-works/) covers version ranges, `--online` and `--offline`, the lookup cache and private indexes; [Why not a short script?](https://wheelgap.github.io/wheelgap/why-not-a-script/) walks through the cases where a filename check disagrees with pip or uv; and the [FAQ](https://wheelgap.github.io/wheelgap/faq/) answers "why does it say source when pip installs a wheel?".
 
 ## Why this exists
 

@@ -92,8 +92,10 @@ still checked, so a possible gap is reported rather than hidden. See
 - A `uv.lock` or `pylock.toml` whose `requires-python` leaves out a target's Python (say `==3.13.*`, checked with
   `-p 3.14t`) may be missing wheels for it, because uv only keeps the wheels that can serve `requires-python`. Without
   `--online`, wheelgap then also looks up its PyPI packages on the index, keeps the lock's own files if a lookup fails,
-  and prints a note (with `-q`, only when some packages couldn't be re-checked). `wheelgap diff` doesn't compare such
-  a target at all (see [what counts as worse](diff.md#what-counts-as-worse)).
+  and prints a note (with `-q`, only when some packages couldn't be re-checked). Because uv simplified away markers
+  that can't change inside `requires-python`, wheelgap also reads the parents' own `Requires-Dist` and leaves out a
+  package no parent would install there, naming it in a note; a parent it can't read keeps its child in the check.
+  `wheelgap diff` doesn't compare such a target at all (see [what counts as worse](diff.md#what-counts-as-worse)).
 - `--offline` never contacts an index, for CI and coding agents without network. Inputs that need a lookup make it
   exit 2 with an error naming the packages. The `requires-python` re-check above is skipped, with a note that those
   Pythons may show false gaps. `offline = true` in `[tool.wheelgap]` makes it the project default.
@@ -124,6 +126,11 @@ The same folder also keeps, for 24 hours each:
 - `--build-info` answers (the sdist's `[build-system]` table), but only from a download that matched its sha256.
 - `--deps` reads of each wheel's metadata file (its `Requires-Dist` lines), keyed by a hash of the file's URL, so a
   repeat `--deps` run asks the index only for the release lists. Failed reads aren't cached.
+
+For 6 hours:
+
+- `--fix`'s upstream status feed (where a missing wheel stands upstream, which the tracker rebuilds nightly), once it
+  has been read and has the expected shape.
 
 And for 1 hour:
 
@@ -225,6 +232,8 @@ Each flag then adds its own limits:
 - **`--fix`** follows the rule as it is, with a note naming the packages it didn't check, and is refused with
   `--offline` (or `offline = true`). Its gap wheel list is one request that names no package, but it suggests
   installing from another index, so the rule decides which packages it may suggest that for. Its
+  upstream status feed is one request that names no package too, read only when a package the rule accepts has a
+  gap no newer release fixes, and what it says is shown only for those packages. Its
   upgrade lookups send the names `--suggest` would, by the same rule, and its section says in one line which packages'
   releases weren't looked up, and why. The settings it can't read matter more here: pip treats every
   index alike, so with a private index in `pip.conf` a private package with the same name and version as one on the

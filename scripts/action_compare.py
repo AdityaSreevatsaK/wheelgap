@@ -77,6 +77,7 @@ LOCKDOWN_MARKER = "<!-- wheelgap-lockdown lockfile={} -->"  # lockdown: true wit
 # fix.REASON_TEXT and fix.RESOLVE_NOTE, as --fix words them (a test keeps them in step).
 FIX_REASONS = {
     "no_newer_release": "no newer release has a wheel",
+    "sdist_only": "publishes no wheel for any Python or platform, only its sdist (every install builds it)",
     "loses_wheel": "every newer release with a wheel drops one it has elsewhere",
     "uv_may_fork": "every newer release with a wheel drops one it has on another Python",
     "no_binary": "--no-binary, so pip uses no wheel for it",

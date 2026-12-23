@@ -572,7 +572,7 @@ def test_diff_fix_is_exactly_what_fix_says_for_the_new_lockfile(fake_pypi, gap_w
     nativeext = data["new"][0]["targets"]
     assert {t: side["fix"] for t, side in nativeext.items()} == main["nativeext"]
     assert nativeext["linux-x86_64"]["fix"]["kind"] == "gap_wheel"
-    assert nativeext["musl-aarch64"]["fix"] == {
+    assert nativeext["musl-aarch64"]["fix"] == {  # a gap wheel fixes linux-x86_64, so it's the usual reason
         "kind": "none",
         "reason": "no_newer_release",
         "abi3_only": False,

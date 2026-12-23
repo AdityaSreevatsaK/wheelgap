@@ -51,13 +51,16 @@ Wrote [tool.wheelgap] to pyproject.toml.
   without it.
 - It never changes what is already there. A `pyproject.toml` that already has `[tool.wheelgap]`, an existing
   `.github/workflows/wheelgap.yml`, or another workflow that already runs the wheelgap Action stops it before anything
-  is written, and so does a `pyproject.toml` that a table added at its end would read differently. So does a folder that
-  isn't a git repository's root, and a requirements file that includes others with `-r` or `-c`, which
-  `compare-to` can't read from git.
+  is written, and so does a `pyproject.toml` that a table added at its end would read differently, or a folder that
+  isn't a git repository's root. A requirements file's `-r` and `-c` includes are followed on both sides of the gate
+  (the GitLab job's `changes` list covers them too); an include that's a URL or points outside the project is refused.
 
 It exits 0 when it wrote the files (or with `--dry-run`, or when you answer no), and 2 when it stopped. A file or
 folder named `init` in the current directory is still checked as an input: `wheelgap ./init` or `wheelgap init` both
 read it.
+
+Use `--no-action` to generate the [hash-pinned shell workflow](ci.md#without-the-action) instead of using the
+wheelgap Action. The default workflow and GitLab job are unchanged.
 
 ## Targets
 
@@ -810,7 +813,7 @@ A wheel that would fit but whose release was yanked is named with the reason `ya
 ### `--from-log` {#from-log}
 
 `--from-log FILE` reads a failed pip, uv, Poetry or PDM install log (`-` reads stdin), finds the
-packages that failed to build, and checks each one as `--explain --suggest` does: why no wheel fits, and the release
+packages that failed to build (or, in a slow install's log, the packages it built from source), and checks each one as `--explain --suggest` does: why no wheel fits, and the release
 that has one. When `-p` isn't given, the Python is read from the log: uv's own `Using CPython 3.13.1 interpreter at:`
 line (or a uv-managed Python's `Using CPython 3.12.15`; `+freethreaded` reads as `3.14t`), uv pip's `Using Python
 3.12.3 environment at:` line, or a pip build folder such as `build/lib.linux-x86_64-cpython-313` or
@@ -828,6 +831,29 @@ If the log names no Python, or more than one, it's an error.
 ```bash
 wheelgap --from-log install.log -p 3.13 -t win-arm64
 pip install -r requirements.txt 2>&1 | wheelgap --from-log - -p 3.13 -t win-arm64
+```
+
+See [Find source builds in a slow Docker install](slow-docker-builds.md) for a worked example.
+
+It reads a slow install too: one that works, but builds packages from source on the way, which on an emulated arm64
+Docker build can take many minutes. When the log has no failed build, `--from-log` checks the packages it built
+instead: uv's `Built NAME==VERSION` lines, and pip's `Created wheel for NAME: filename=...` for a package the log
+collects from an index (a column-0 `Collecting NAME` line), once the install finishes (uv's `Installed N packages`,
+pip's `Successfully installed`, or `Successfully built NAME` for `pip wheel`). A later error line
+(`error:`, `ERROR:`, `×`) makes the log a failed one unless Docker BuildKit's step numbers show it came from
+another step. For example, if step `#35` built the packages, an `ERROR:` in `#13` is ignored when every build has a
+step number. BuildKit's own failure summary (`ERROR: failed to solve: ...`) has none, so a failed build still reads
+as failed. Without step numbers, give `--from-log` just the install's output if a later CI step prints an error.
+
+A local project, an editable install and a URL (uv's
+`Built NAME @ file:///...`, pip's `Processing ./src`, `Collecting NAME @ https://...`) are the project itself, so they
+aren't checked. A package built at two versions is an error, as is a log that built more than 100 (an install that
+refused wheels). A note names what was built, and another each built release that publishes no wheel for any Python
+or platform, only its sdist, since no Python or platform change helps those (in `--json` as
+[`from_log_notes`](output.md#json) with `kind` `sdist-only`). A log with a failed build is read for its failures only.
+
+```bash
+docker buildx build --platform linux/arm64 --progress=plain . 2>&1 | wheelgap --from-log - -t linux-aarch64 --fix
 ```
 
 It reads pip's summary at the end (`Failed to build NAME`; pip 24.1 to 25.1's `Failed to build installable wheels for
@@ -1038,7 +1064,8 @@ Following the usual output, say how to fix each gap cell (a package on a target,
 2. **Gap wheel**: when no newer release has the wheel, an unofficial wheel of the pinned version from wheelgap's gap
    wheel index, as below. When both exist, the upgrade comes first and the gap wheel is listed as the fallback
    ("if you can't upgrade NAME"); the gap wheel section opens with "As a fallback" when `--fix` names an upgrade.
-3. **No fix yet**, with the reason (no newer release has a wheel; every one that has drops a wheel elsewhere, naming
+3. **No fix yet**, with the reason and, where the tracker knows it, [where the wheel stands
+   upstream](output.md#upstream-status) (no newer release has a wheel; every one that has drops a wheel elsewhere, naming
    what the nearest one drops; `--no-binary`; or, with `--deps` or for a uv.lock, a package whose newer release with
    the wheel another package in the resolved tree rules out, naming that package and its requirement to upgrade or
    relax instead, which for a uv.lock is only when it can't be upgraded with the gap package as above: it isn't from
@@ -1151,6 +1178,17 @@ the targets you check, and so which packages to let through:
   build needs with its global settings, not `poetry.toml`'s, and `POETRY_INSTALLER_ONLY_BINARY` /
   `POETRY_INSTALLER_NO_BINARY` take the place of the file's keys where they're set
   ([configuration](https://python-poetry.org/docs/configuration/#installerno-binary)). Checked with Poetry 2.5.2.
+- For one pdm.lock: `only-binary = [":all:"]`, with `no-binary` naming each package that still has to build, in the
+  `[tool.pdm.resolution]` table of the project's `pyproject.toml`. This needs PDM 2.15.0 or later: that release added
+  the `no-binary` and `only-binary` keys ([pdm-project/pdm#2819](https://github.com/pdm-project/pdm/issues/2819));
+  the name in `no-binary` wins over `:all:`. PDM applies them only to packages it finds on an index: it builds a git,
+  path, file or URL dependency whatever they say, so those are named but not listed. `PDM_ONLY_BINARY` and
+  `PDM_NO_BINARY` take the place of the file's keys where they're set. Checked with PDM 2.29.8 on a local index with
+  an sdist-only package and a wheel package: `only-binary` alone refused the sdist ("No candidate is found"), with
+  its name in `no-binary` too it built, and a path dependency built either way. PDM installs what a build needs
+  under the same keys, so a package in `no-binary` builds only when its build requirements have wheels. From PDM
+  2.16.0 on the lock's content hash covers `[tool.pdm.resolution]`, so after adding the keys run `pdm lock` and
+  commit pdm.lock: otherwise `pdm install --check` fails and `pdm install` rewrites the lock.
 - For one pylock.toml: the same `--only-binary :all:` and `--no-binary NAME` options, on the install command, since
   the lock holds no options: `pip install -r pylock.toml --only-binary :all: --no-binary NAME`, in that order. pip
   reads a pylock.toml from 26.1, and takes `--no-binary` with it from 26.3 (before, it fetched the sdist from the
@@ -1158,10 +1196,12 @@ the targets you check, and so which packages to let through:
   pip builds a `directory`, `vcs` or non-wheel `archive` entry whatever `--only-binary` says, and uv pip refuses to
   unless `--no-binary` names it, so those are listed. Checked with pip 26.3 and uv 0.13.13.
 
-wheelgap reads neither `poetry.toml`'s installer settings nor an install command's options, so for these two
-`--lockdown` only prints the plan (no `--write`, no `--lockdown-format`), and `--fail-on missing` can't be the gate
-below: run `wheelgap lockdown` again when the lock changes. A Pipfile.lock, pdm.lock or pixi.lock is refused: what
-pipenv, PDM and pixi can be told to refuse at install time hasn't been checked yet.
+For these three `--lockdown` only prints the plan (no `--write`, no `--lockdown-format`). Once the keys are in
+`poetry.toml`, the check applies them to the poetry.lock (see [inputs](inputs.md#poetrylock)), so `--fail-on missing`
+is the gate below. wheelgap reads neither `pyproject.toml`'s `[tool.pdm.resolution]` keys nor an install command's
+options, so for a pdm.lock or a pylock.toml it can't be: run `wheelgap lockdown` again when the lock changes. A
+Pipfile.lock or pixi.lock is refused: what pipenv and pixi can be told to refuse at install time hasn't been checked
+yet.
 
 The settings are **complete** (exit code 0) when they cover every build on the targets checked. They aren't (exit
 code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
@@ -1178,9 +1218,9 @@ code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
 
 The settings hold for the targets checked, at the glibc, musl and macOS versions checked: a package may need a build
 on another platform or Python, or on an older glibc, where its wheel doesn't fit. Check every target you install on.
-For a uv.lock or a poetry.lock, wheelgap checks every extra and group unless `--extra`, `--group`, `--no-dev` or `--only-group`
-narrows it, and then says the settings cover only those. A package let through still builds, and what its build
-needs (setuptools, cmake, ...) then installs only from wheels: wheelgap doesn't check that.
+For a uv.lock, a poetry.lock or a pdm.lock, wheelgap checks every extra and group unless `--extra`, `--group`,
+`--no-dev` or `--only-group` narrows it, and then says the settings cover only those. A package let through still
+builds, and what its build needs (setuptools, cmake, ...) then installs only from wheels: wheelgap doesn't check that.
 
 Once the settings are in, wheelgap reads them as uv or pip would: a listed package still shows as `source`, and an
 index package that would need a build shows as `missing`. So `wheelgap --fail-on missing` (or `fail-on = "missing"`
@@ -1188,9 +1228,10 @@ in `[tool.wheelgap]`), in CI or its [GitHub Action](ci.md), fails when a change 
 path or URL dependencies, which uv refuses to build unless they're listed.
 
 It refuses, with exit code 2 and before any lookup, more than one input, any input but a project's uv.lock, a
-poetry.lock, a pylock.toml or a requirements file, and an input whose settings already restrict builds (any
+poetry.lock, a pdm.lock, a pylock.toml or a requirements file, and an input whose settings already restrict builds (any
 `no-build`, `no-binary`, `no-build-package` or `no-binary-package` key, even one set to false, `--only-binary` /
-`--no-binary` lines, or `installer.no-binary` / `installer.only-binary` in the `poetry.toml` beside a poetry.lock):
+`--no-binary` lines, `installer.no-binary` / `installer.only-binary` in the `poetry.toml` beside a poetry.lock, or
+`tool.pdm.resolution.no-binary` / `tool.pdm.resolution.only-binary` in the `pyproject.toml` beside a pdm.lock):
 remove those to plan again. It turns on `--fix` unless the run is offline, has text and `--json` output (the
 `lockdown` key) but not `--markdown` or `--print-gap-wheel-snippet`, counts an [`--ignore`](#ignore)d package, which
 still installs, and doesn't use `--fail-on` or `--quiet`.

@@ -303,6 +303,24 @@ def fetch_gap_wheels(timeout: float = 10.0) -> dict:
     return fetch_json(GAP_WHEELS_URL, timeout=timeout, attempts=2, max_bytes=GAP_WHEELS_MAX_BYTES)
 
 
+# --fix: where each missing wheel stands upstream, from the coverage tracker (see upstream.py, #1030).
+UPSTREAM_STATUS_URL = "https://wheelgap.github.io/tracker/data/upstream-status.json"
+UPSTREAM_STATUS_MAX_BYTES = 8 * 1024 * 1024
+
+
+def fetch_upstream_status(timeout: float = 3.0) -> dict:
+    """--fix: the whole upstream status feed, in one request that names no package. Tried once (it only adds a hint
+    line), capped at UPSTREAM_STATUS_MAX_BYTES, and cut off after `timeout` seconds in all (name resolution and a
+    server that trickles bytes included); the caller checks every entry (upstream.parse)."""
+    return fetch_json(
+        UPSTREAM_STATUS_URL,
+        timeout=timeout,
+        attempts=1,
+        max_bytes=UPSTREAM_STATUS_MAX_BYTES,
+        deadline=_clock() + timeout,
+    )
+
+
 # The coverage tracker's list of the packages it has a page for, for the report's links to those pages (see
 # notes.load_packages). About 130 KB for its 5,000 packages.
 TRACKER_PACKAGES_URL = "https://wheelgap.github.io/tracker/data/packages.json"
@@ -1507,7 +1525,24 @@ def fill_simple(
     except Exception as e:  # never put str(e) here: it can contain the URL
         pkg.error = f"lookup failed ({type(e).__name__})"
         return pkg
-    return _resolve_pythons(pkg, pythons, lambda p, py: _fill_simple_data(p, data, py), python)
+    return _resolve_pythons(
+        pkg,
+        pythons,
+        lambda p, py: _fill_simple_data(p, data, py),
+        python,
+        lambda py: _leaves_out(_latest_simple_files(data, pkg.key), py, "requires-python"),
+    )
+
+
+def _latest_simple_files(data: dict, key: str) -> list[dict]:
+    """The files of the release a bare name checks on a simple index: the newest final one not wholly yanked."""
+    try:
+        grouped = _group_by_version(data, key)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return []
+    live = {v: kept for v, es in grouped.items() if (kept := [e for e in es if not _is_yanked(e)])}
+    chosen = max(SpecifierSet("").filter(live), default=None)
+    return live[chosen] if chosen is not None else []
 
 
 def _fill_simple_data(pkg: Package, data: dict, python: str | None) -> Package:
@@ -1559,11 +1594,31 @@ def _fill_simple_data(pkg: Package, data: dict, python: str | None) -> Package:
             }
             live = allowed or live
         chosen = max(spec.filter(live, prereleases=pkg.prereleases), default=None)
+        if not ranged and chosen is not None and python is not None:
+            # As on the JSON path: past a newest release whose every file leaves this Python out, pip takes the newest
+            # one that admits it, and with none it can't install the package (#1080).
+            if not any(_supports_python(e, python, "requires-python") for e in live[chosen]):
+                admits = {
+                    v: es for v, es in live.items() if any(_supports_python(e, python, "requires-python") for e in es)
+                }
+                chosen = max(spec.filter(admits, prereleases=pkg.prereleases), default=chosen)
         if uv_pick is not None:  # uv's pick, which may be one pip refuses for its Requires-Python upper bound
             chosen = Version(uv_pick[0])
         if chosen is None:
             final = " final" if pkg.prereleases is False else ""
-            if pkg.spec:
+            if (
+                pkg.spec
+                and not pkg.hashes
+                and (capped := _requires_python_only(grouped, pkg.spec, python, pkg.prereleases, "requires-python"))
+                is not None
+            ):
+                # Every release the constraint allows is left out only by its Requires-Python: say so, not
+                # "no release matches", which sends people to the wrong fix (#1077). The JSON path says it too;
+                # a --hash could leave a release out for another reason, so not with hashes.
+                pkg.error = (
+                    f"every release matching {pkg.spec} requires Python {capped}" + _MERGED_REFUSAL * pkg.merged_ranges
+                )
+            elif pkg.spec:
                 pkg.error = (
                     f"no{final} release matches {pkg.spec}"
                     + (f" for Python {python}" if python else "")
@@ -1580,8 +1635,14 @@ def _fill_simple_data(pkg: Package, data: dict, python: str | None) -> Package:
             return pkg
         if uv_pick is not None:
             _set_uv_pick_files(pkg, filtered, python, "requires-python")
-        else:
+        elif ranged:
             pkg.files = [e["filename"] for e in filtered]
+        else:
+            # A bare name checks the newest release whatever its Requires-Python; pip still refuses a file of it
+            # that leaves the Python out, sdist included, as for a pin (#1080).
+            rejected = [e for e in filtered if not _supports_python(e, python, "requires-python")]
+            pkg.files = [e["filename"] for e in filtered if _supports_python(e, python, "requires-python")]
+            pkg.requires_python_rejected = {e["filename"]: f"requires Python {e['requires-python']}" for e in rejected}
 
         # The releases pip falls back to where the chosen one has no file for a target (#929): the others the range
         # allows, counting only files whose Requires-Python admits `python`, as pip does when it falls back. On a uv
@@ -1591,7 +1652,9 @@ def _fill_simple_data(pkg: Package, data: dict, python: str | None) -> Package:
             if _is_yanked(e) or (pkg.hashes and _sha256(e) not in (None, *pkg.hashes)):
                 return False
             if not ranged:
-                return True
+                # Resolved for one Python, pip's Requires-Python filter applies (None: shared by several, see
+                # _resolve_pythons).
+                return _supports_python(e, python, "requires-python")
             if pkg.uv_resolution:
                 return _uv_takes_python(e, python, "requires-python")
             return _supports_python(e, python, "requires-python")
@@ -1932,6 +1995,43 @@ def _newest_matching(
     return usable[chosen] if chosen is not None else None
 
 
+def _requires_python_only(
+    releases: object, spec: str, python: str | None, prereleases: bool | None, key: str = "requires_python"
+) -> str | None:
+    """The Requires-Python that leaves out every release matching `spec`, when that's the only reason none of them
+    installs: each one has non-yanked files, and every file requires a Python `python` doesn't satisfy (#1077).
+    `releases` maps versions to their files, keyed by version text (PyPI's JSON API) or Version (a simple index),
+    with Requires-Python spelled `key`. None when a release matches that pip could use, when one has no files or
+    only yanked ones (it may be left out for another reason), or when a file's Requires-Python can't be read."""
+    if python is None or not isinstance(releases, dict):
+        return None
+    try:
+        constraint = SpecifierSet(spec)
+    except InvalidSpecifier:
+        return None
+    specs: set[str] = set()
+    for text, entries in releases.items():
+        try:
+            version = text if isinstance(text, Version) else Version(text)
+            files = _files(entries)
+        except (InvalidVersion, ValueError):
+            continue
+        if not constraint.contains(version, prereleases=True):
+            continue
+        if prereleases is False and version.is_prerelease:
+            continue  # not inside the constraint as pip applies it
+        if not files or all(_is_yanked(e) for e in files):
+            return None
+        if any(_supports_python(e, python, key) for e in files):
+            return None
+        if any(not isinstance(e.get(key), str) for e in files):
+            return None
+        specs |= {e[key] for e in files}
+    if not specs:
+        return None
+    return " and ".join(sorted(specs))
+
+
 def _other_matching_files(
     data: dict,
     spec: str,
@@ -2003,9 +2103,17 @@ def _not_found(base: str, name: str, version: str | None) -> str:
 
 
 def _resolve_pythons(
-    pkg: Package, pythons: tuple[str, ...], resolve: Callable[[Package, str | None], Package], python: str | None
+    pkg: Package,
+    pythons: tuple[str, ...],
+    resolve: Callable[[Package, str | None], Package],
+    python: str | None,
+    latest_leaves_out: Callable[[str], bool] = lambda _python: False,
 ) -> Package:
-    """Share one index response, never files, between per-Python resolutions."""
+    """Share one index response, never files, between per-Python resolutions.
+
+    latest_leaves_out(python): whether a file of the latest release (what a bare name checks) has a Requires-Python
+    that leaves `python` out. A bare name is resolved once for every Python unless one does, since pip refuses those
+    files there: backports-zstd's every file is `<3.14`, so on 3.14 even its sdist doesn't install (#1080)."""
     versions = tuple(dict.fromkeys(pythons))
     pkg.older_files_by_python = {}
     if (
@@ -2016,6 +2124,7 @@ def _resolve_pythons(
         or bool(pkg.hashes)
         or pkg.prereleases is not None
         or any(py.count(".") == 2 for py in versions)
+        or any(latest_leaves_out(py) for py in versions)
     ) and len(versions) > 1:
         for py in versions:
             resolved = resolve(replace(pkg, resolutions={}, older_files_by_python={}), py)
@@ -2023,8 +2132,27 @@ def _resolve_pythons(
                 pkg.older_files_by_python[py] = resolved.older_files
             # Equal versions can still have different eligible files. Coalesce only identical answers.
             pkg.resolutions[py] = next((p for p in pkg.resolutions.values() if p == resolved), resolved)
+        # The project's links and where it was found are the same for every Python: keep them on pkg too, for the
+        # issue-tracker lookup (origin.known_pypi, explain_issues_urls), which reads pkg.
+        if not pkg.project_urls and not pkg.home_page:
+            if has := next((p for p in pkg.resolutions.values() if p.project_urls or p.home_page), None):
+                pkg.project_urls, pkg.home_page = has.project_urls, has.home_page
+        pkg.found_on_pypi = pkg.found_on_pypi or any(p.found_on_pypi for p in pkg.resolutions.values())
         return pkg
-    return resolve(pkg, versions[0] if versions else python)
+    # Several Pythons resolved once (a bare name whose latest files admit them all): no one Python filters it.
+    return resolve(pkg, (versions[0] if len(versions) == 1 else None) if versions else python)
+
+
+def _leaves_out(entries: list[dict], python: str, key: str = "requires_python") -> bool:
+    return any(not e.get("yanked") and not _supports_python(e, python, key) for e in entries)
+
+
+def _latest_json_files(data: object) -> list[dict]:
+    """The latest release's files in a JSON API response, or [] when it isn't the shape fill() reads."""
+    try:
+        return _files(data.get("urls", [])) if isinstance(data, dict) else []
+    except ValueError:
+        return []
 
 
 def _filter_locked_python(pkg: Package, python: str | None) -> Package:
@@ -2084,7 +2212,13 @@ def fill(
     except Exception as e:  # network trouble shouldn't kill the whole report
         pkg.error = f"lookup failed ({type(e).__name__})"
         return pkg
-    _resolve_pythons(pkg, pythons, lambda p, py: _fill_json_data(p, data, py, base), python)
+    _resolve_pythons(
+        pkg,
+        pythons,
+        lambda p, py: _fill_json_data(p, data, py, base),
+        python,
+        lambda py: _leaves_out(_latest_json_files(data), py),
+    )
     # Only a fresh, valid pinned response is cached; a range is resolved anew on every run.
     # With several Pythons the error is on each resolution, not on pkg.
     valid = not any(p.error for p in pkg.variants) and isinstance(data, dict) and isinstance(data.get("urls"), list)
@@ -2212,12 +2346,26 @@ def _fill_json_data(pkg: Package, data: dict, python: str | None, base: str) -> 
             )
             if found is None:
                 final = " final" if pkg.prereleases is False else ""
-                pkg.error = (
-                    (f"no{final} release matches {pkg.spec}" if pkg.spec else f"no{final} release")
-                    + (f" uploaded before exclude-newer ({_cutoff_text(pkg)})" if pkg.exclude_newer else "")
-                    + (f" for Python {python}" if python else "")
-                    + _MERGED_REFUSAL * pkg.merged_ranges
-                )
+                if (
+                    pkg.spec
+                    and pkg.exclude_newer is None
+                    and not pkg.hashes
+                    and (capped := _requires_python_only(data.get("releases"), pkg.spec, python, pkg.prereleases))
+                    is not None
+                ):
+                    # Every release the constraint allows is left out only by its Requires-Python: say so, not
+                    # "no release matches", which sends people to the wrong fix (#1077).
+                    pkg.error = (
+                        f"every release matching {pkg.spec} requires Python {capped}"
+                        + _MERGED_REFUSAL * pkg.merged_ranges
+                    )
+                else:
+                    pkg.error = (
+                        (f"no{final} release matches {pkg.spec}" if pkg.spec else f"no{final} release")
+                        + (f" uploaded before exclude-newer ({_cutoff_text(pkg)})" if pkg.exclude_newer else "")
+                        + (f" for Python {python}" if python else "")
+                        + _MERGED_REFUSAL * pkg.merged_ranges
+                    )
                 return pkg
             pkg.version, urls = found
             pkg.version_from_index = True
@@ -2264,17 +2412,33 @@ def _fill_json_data(pkg: Package, data: dict, python: str | None, base: str) -> 
             info = data.get("info")
             pkg.version = info.get("version") if isinstance(info, dict) else None
             pkg.version_from_index = True
+            if (
+                python is not None
+                and urls
+                and not any(not u.get("yanked") and _supports_python(u, python) for u in urls)
+            ):
+                # pip skips a release whose every file leaves this Python out for the newest one that admits it, as
+                # for a range (#1080). With none, the latest stays, its files refused below: pip can't install it.
+                try:
+                    older = _newest_matching(data, "", python)
+                except ValueError:  # a mirror without the release list
+                    older = None
+                if older is not None:
+                    pkg.version, urls = older
             if pkg.version is not None:
-                # Resolved once for every Python (_resolve_pythons), so no Python's Requires-Python filter here: a
-                # fallback that only some Pythons can take makes the others `unknown`, never a wrong `missing`.
-                pkg.older_files = _other_matching_files(data, "", None, pkg.exclude_newer, None, pkg.version)
+                # `python` is None when one resolution serves several Pythons (_resolve_pythons): then no Python's
+                # Requires-Python filters the fallbacks, so one only some Pythons can take makes the others
+                # `unknown`, never a wrong `missing`. Resolved for one Python, pip's filter applies, as below.
+                pkg.older_files = _other_matching_files(data, "", python, pkg.exclude_newer, None, pkg.version)
             filtered = _filter_hashes(pkg, urls)
             if filtered is None:
                 pkg.found_on_pypi = base == DEFAULT_INDEX
                 return pkg
-            urls = filtered
-            names = [u["filename"] for u in urls if not u.get("yanked")]
-            pkg.files = names
+            # As for a pin: pip refuses a file whose Requires-Python leaves the Python out, sdist included (#1080).
+            rejected = [u for u in filtered if not _supports_python(u, python)]
+            pkg.files = [u["filename"] for u in filtered if not u.get("yanked") and _supports_python(u, python)]
+            pkg.python_rejected_yanked = frozenset(u["filename"] for u in rejected if u.get("yanked"))
+            pkg.requires_python_rejected = {u["filename"]: f"requires Python {u['requires_python']}" for u in rejected}
         pkg.found_on_pypi = base == DEFAULT_INDEX
     except UploadTimeError as e:
         pkg.error = str(e)

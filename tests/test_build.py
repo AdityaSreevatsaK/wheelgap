@@ -1450,14 +1450,80 @@ MESON_FORTRAN = build.BuildInfo((build.Requirement("meson-python"),), "mesonpy",
 )
 def test_system_packages_blas_for_scipy(name, targets, command, needs):
     (target,) = targets
-    found = build.system_packages(MESON_FORTRAN, target, name)
+    found = build.system_packages(MESON_FORTRAN, target, Package(name, None))
     assert found is not None and (found.command, found.needs) == (command, needs)
     # Where scipy's library isn't named (RHEL), the answer says it's needed all the same.
     assert found.unnamed == ((build.BLAS,) if name == "scipy" and targets is RHEL8 else ())
 
 
+BOOKWORM = build_targets(["3.11"], ["linux-x86_64"], glibc="2.36")  # Debian 12, whose python3 is 3.11
+TRIXIE = build_targets(["3.13"], ["linux-x86_64"], glibc="2.41")  # Debian 13, python3 3.13
+BULLSEYE = build_targets(["3.11"], ["linux-x86_64"], glibc="2.31")  # Debian 11, and Ubuntu 20.04: two Pythons
+NEEDS_COMPILER = [["setuptools", "cython>=3"], "setuptools.build_meta"]
+
+
+@pytest.mark.parametrize(
+    ("targets", "package", "named", "prebuilt"),
+    [
+        # The distro's own build, where someone named its release, its version is the one checked and its Python
+        # is the one checked.
+        (BOOKWORM, Package("numpy", "1.24.2"), "debian-12", ("python3-numpy", "1.24.2", f"{APT} python3-numpy")),
+        (TRIXIE, Package("lxml", "5.4.0"), "debian-13", ("python3-lxml", "5.4.0", f"{APT} python3-lxml")),
+        # A requirement that accepts it: numpy>=1.20 is satisfied by bookworm's 1.24.2, whatever the newest is.
+        (
+            BOOKWORM,
+            Package("numpy", "2.3.4", spec=">=1.20"),
+            "debian-12",
+            ("python3-numpy", "1.24.2", f"{APT} python3-numpy"),
+        ),
+        # A pin it doesn't accept: bookworm's 1.24.2 can't stand in for numpy 2.3.4.
+        (BOOKWORM, Package("numpy", "2.3.4"), "debian-12", None),
+        # A glibc floor that matches, but nobody named the release (the default glibc is 2.36 too).
+        (BOOKWORM, Package("numpy", "1.24.2"), None, None),
+        # Its Python: python:3.13 images build their own, and apt's package wouldn't reach it.
+        (build_targets(["3.13"], ["linux-x86_64"], glibc="2.36"), Package("numpy", "1.24.2"), "debian-12", None),
+        # Debian 12 has no riscv64 port (#1053).
+        (build_targets(["3.11"], ["linux-riscv64"], glibc="2.36"), Package("numpy", "1.24.2"), "debian-12", None),
+        # A name that doesn't match the target's glibc floor.
+        (BOOKWORM, Package("numpy", "1.24.2"), "ubuntu-22.04", None),
+        # glibc 2.31 is Debian 11 and Ubuntu 20.04, whose Pythons differ: no answer is the same for both.
+        (BULLSEYE, Package("lxml", "4.9.2"), "debian-11", None),
+        # No Alpine release to name: musl 1.2 is Alpine 3.13 and every release since.
+        (MUSL, Package("lxml", "5.4.0"), "debian-12", None),
+        # glibc 2.34 is RHEL 9 and Amazon Linux 2023, which ship different versions.
+        (RHEL9, Package("numpy", "1.20.1"), "debian-12", None),
+        # Not a package the table knows.
+        (BOOKWORM, Package("nowheels", "1.24.2"), "debian-12", None),
+    ],
+)
+def test_prebuilt_package_of_the_distro(targets, package, named, prebuilt):
+    (target,) = targets
+    found = build.system_packages(info(*NEEDS_COMPILER), target, package, named)
+    assert found is not None
+    assert found.prebuilt == prebuilt
+    assert found.prebuilt_release == (named if prebuilt is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("version", "release"),
+    [
+        ("2.36", "debian-12"),
+        ("2.41", "debian-13"),
+        ("2.35", "ubuntu-22.04"),
+        ("2.39", "ubuntu-24.04"),
+        ("2.31", None),  # Debian 11 and Ubuntu 20.04, with different Pythons
+        ("2.34", None),  # RHEL 9 and Amazon Linux 2023
+        ("2.28", None),
+        ("nonsense", None),
+        (None, None),  # nothing passed: DEFAULT_GLIBC is 2.36 too, but names nobody's release
+    ],
+)
+def test_named_release_for_glibc(version, release):
+    assert build.named_release_for_glibc(version) == release
+
+
 def test_no_system_packages_for_scipy_off_linux():
-    assert build.system_packages(MESON_FORTRAN, WINDOWS[0], "scipy") is None
+    assert build.system_packages(MESON_FORTRAN, WINDOWS[0], Package("scipy", None)) is None
 
 
 FIX_TARGETS = ("-p", "3.13", "-t", "linux-x86_64,musl-x86_64,win-amd64", "--color", "never", "--fix")
@@ -1477,7 +1543,7 @@ def test_fix_names_the_distro_packages(capsys, tmp_path, fake_pypi, fake_files):
 
     _, out, _ = run(capsys, lock, *FIX_TARGETS, "--build-info")
     lines = out.splitlines()
-    head = next(i for i, line in enumerate(lines) if line.startswith("  nowheels 0.9: no newer release has a wheel"))
+    head = next(i for i, line in enumerate(lines) if line.startswith("  nowheels 0.9: publishes no wheel"))
     assert lines[head + 1 : head + 3] == [
         f"    to build it from source on linux-x86_64, {CARGO}{APT} cargo on Debian or Ubuntu ({HEADERS}; {RUSTUP}); "
         + TOOLS_ONLY,
@@ -1515,6 +1581,123 @@ def test_fix_build_packages_with_a_compiler(capsys, tmp_path, fake_pypi, fake_fi
         "    to build it from source on musl-x86_64, it needs at least a C/C++ compiler: apk add --no-cache "
         f"build-base on Alpine ({HEADERS}); {TOOLS_ONLY}"
     ) in out
+
+
+def test_fix_names_the_distros_own_build(capsys, tmp_path, fake_pypi, fake_files, monkeypatch):
+    """#1035: the distro's package, when its version and Python are the ones checked: Debian 12 ships numpy 1.24.2 for
+    its own python3 3.11, so a lock on exactly that version has a second way out of building from source."""
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(FAKE_INDEX, "numpy", {"1.24.2": ["numpy-1.24.2.tar.gz"]})
+    pyproject = b'[build-system]\nrequires = ["setuptools", "cython>=3"]\nbuild-backend = "setuptools.build_meta"\n'
+    fake_files.files["numpy-1.24.2.tar.gz"] = sdist(
+        tmp_path, member("numpy-1.24.2/pyproject.toml", pyproject), name="numpy-1.24.2.tar.gz"
+    )
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\nrequires-python = ">=3.11"\n\n[[package]]\nname = "numpy"\nversion = "1.24.2"\n'
+        f'source = {{ registry = "{PYPI}" }}\n'
+        f'sdist = {{ url = "{FILES}/numpy-1.24.2.tar.gz", size = 1 }}\n',
+        encoding="utf-8",
+    )
+    base = ("-p", "3.11", "-t", "linux-x86_64", "--color", "never", "--fix", "--build-info")
+    args = (*base, "--distro", "debian-12")
+    prebuilt = (
+        "Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3 (/usr/bin/python3; a "
+        f"venv or uv environment won't see it): {APT} python3-numpy"
+    )
+
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), *args)
+    assert f"{APT} build-essential on Debian or Ubuntu ({HEADERS}); {TOOLS_ONLY}. {prebuilt}" in out
+
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), *args, "--json")
+    assert json.loads(out)["packages"][0]["fix"]["linux-x86_64"]["build_packages"]["prebuilt"] == {
+        "package": "python3-numpy",
+        "version": "1.24.2",
+        "command": f"{APT} python3-numpy",
+        "release": "debian-12",
+        "python": "/usr/bin/python3",
+    }
+
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), *args, "--markdown")
+    assert f"`{APT} build-essential` on Debian or Ubuntu (and `python3-dev`" in out
+    markdown = (
+        "Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3 (/usr/bin/python3; "
+        f"a venv or uv environment won't see it): `{APT} python3-numpy`"
+    )
+    assert markdown in out
+
+
+def test_fix_names_a_distro_build_only_when_the_release_was_named(capsys, tmp_path, fake_pypi, fake_files, monkeypatch):
+    """The same lock: a matching glibc floor isn't a name, a python: base image isn't either, and a debian: base
+    image is. Debian 12 has no riscv64 port."""
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(FAKE_INDEX, "numpy", {"1.24.2": ["numpy-1.24.2.tar.gz"]})
+    pyproject = b'[build-system]\nrequires = ["setuptools", "cython>=3"]\nbuild-backend = "setuptools.build_meta"\n'
+    fake_files.files["numpy-1.24.2.tar.gz"] = sdist(
+        tmp_path, member("numpy-1.24.2/pyproject.toml", pyproject), name="numpy-1.24.2.tar.gz"
+    )
+    lock = str(tmp_path / "uv.lock")
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\nrequires-python = ">=3.11"\n\n[[package]]\nname = "numpy"\nversion = "1.24.2"\n'
+        f'source = {{ registry = "{PYPI}" }}\n'
+        f'sdist = {{ url = "{FILES}/numpy-1.24.2.tar.gz", size = 1 }}\n',
+        encoding="utf-8",
+    )
+    base = ("-p", "3.11", "--color", "never", "--fix", "--build-info")
+    line = "Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3"
+    for target, image, flags, named in (
+        ("linux-x86_64", "", (), False),  # a plain check: glibc 2.36 is the default, not a name
+        ("linux-x86_64", "FROM python:3.13-slim\n", ("--glibc", "2.36"), False),  # its Python is in /usr/local
+        ("linux-x86_64", "FROM python:slim-bookworm\n", ("--glibc", "2.36"), False),  # a tag naming no Python too
+        ("linux-x86_64", "FROM ghcr.io/astral-sh/uv:debian\n", ("--glibc", "2.36"), False),
+        ("linux-x86_64", "FROM debian:12\n", (), True),  # the base image is the distro itself
+        ("linux-x86_64", "FROM debian:bookworm-slim\n", (), True),
+        ("linux-x86_64", "", ("--distro", "debian-12"), True),
+        ("linux-x86_64", "", ("--distro", "bookworm"), True),  # a distro alias is still a name
+        ("linux-riscv64", "", ("--distro", "debian-12"), False),
+    ):
+        extra = ()
+        if image:
+            (tmp_path / "Dockerfile").write_text(image, encoding="utf-8")
+            extra = ("--dockerfile", str(tmp_path / "Dockerfile"))
+        args = (*base, "-t", target, *flags, *extra)
+        _, out, _ = run(capsys, lock, *args)
+        assert (line in out) is named, (args, out)
+        _, out, _ = run(capsys, lock, *args, "--json")
+        built = json.loads(out)["packages"][0]["fix"][target]["build_packages"]
+        assert ("prebuilt" in (built or {})) is named, (args, built)
+
+    # A glibc in [tool.wheelgap] isn't a name: `wheelgap init` writes it from a python:* image or a runner.
+    (tmp_path / "pyproject.toml").write_text('[tool.wheelgap]\nglibc = "2.36"\n', encoding="utf-8")
+    _, out, _ = run(capsys, lock, *base, "-t", "linux-x86_64")
+    assert line not in out
+    # A distro there is, without any flag.
+    (tmp_path / "pyproject.toml").write_text('[tool.wheelgap]\ndistro = "debian-12"\n', encoding="utf-8")
+    _, out, _ = run(capsys, lock, *base, "-t", "linux-x86_64")
+    assert line in out
+
+
+def test_fix_says_nothing_of_a_distro_build_it_cannot_vouch_for(capsys, tmp_path, fake_pypi, fake_files, monkeypatch):
+    """The same lock, checked on a Python Debian 12 doesn't have: apt's package would land in another Python, so the
+    line stays out."""
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(FAKE_INDEX, "numpy", {"1.24.2": ["numpy-1.24.2.tar.gz"]})
+    pyproject = b'[build-system]\nrequires = ["setuptools", "cython>=3"]\nbuild-backend = "setuptools.build_meta"\n'
+    fake_files.files["numpy-1.24.2.tar.gz"] = sdist(
+        tmp_path, member("numpy-1.24.2/pyproject.toml", pyproject), name="numpy-1.24.2.tar.gz"
+    )
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\nrequires-python = ">=3.11"\n\n[[package]]\nname = "numpy"\nversion = "1.24.2"\n'
+        f'source = {{ registry = "{PYPI}" }}\n'
+        f'sdist = {{ url = "{FILES}/numpy-1.24.2.tar.gz", size = 1 }}\n',
+        encoding="utf-8",
+    )
+
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "linux-x86_64", "--fix", "--build-info")
+
+    assert f"{APT} build-essential" in out and "also packages" not in out
 
 
 def test_fix_names_dnf_packages_on_rhel(capsys, tmp_path, fake_pypi, fake_files):

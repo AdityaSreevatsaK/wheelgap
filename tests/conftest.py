@@ -36,6 +36,38 @@ FAKE_INDEX = {
         "1.0": [{"filename": "pythonranged-1.0-py3-none-any.whl", "requires_python": ">=3.8"}],
         "2.0": [{"filename": "pythonranged-2.0-py3-none-any.whl", "requires_python": ">=3.10"}],
     },
+    # Every file of each release Requires-Python-capped below 3.15: the pure wheel is there, pip just refuses it
+    # (#1077).
+    "capped": {
+        "1.0": [{"filename": "capped-1.0-py3-none-any.whl", "requires_python": "<3.15"}],
+        "2.0": [{"filename": "capped-2.0-py3-none-any.whl", "requires_python": "<3.15"}],
+    },
+    # A newer release that admits 3.15: the upgrade path wins over the cap (#1077).
+    "cappednew": {
+        "1.0": [{"filename": "cappednew-1.0-py3-none-any.whl", "requires_python": "<3.15"}],
+        "2.0": ["cappednew-2.0-py3-none-any.whl"],
+    },
+    # Only some files capped: the cp313 wheel passes Requires-Python and fails the tags instead (#1077).
+    "cappedpartial": {
+        "1.0": [
+            "cappedpartial-1.0-cp313-cp313-manylinux_2_17_x86_64.whl",
+            {"filename": "cappedpartial-1.0-py3-none-any.whl", "requires_python": "<3.15"},
+        ],
+    },
+    # A capped sdist and no wheel: sdist_only and python_excluded both apply; the cap is the more precise one (#1077).
+    "cappedsdist": {
+        "1.0": [{"filename": "cappedsdist-1.0.tar.gz", "requires_python": "<3.15"}],
+    },
+    # The latest release capped below 3.15, an older one not, and an issue tracker: a bare name resolves apart (#1080).
+    "cappedlinks": {
+        "1.0": ["cappedlinks-1.0-py3-none-any.whl"],
+        "2.0": [{"filename": "cappedlinks-2.0-py3-none-any.whl", "requires_python": "<3.15"}],
+        "_project_urls": {"Issues": "https://github.com/example/cappedlinks/issues"},
+    },
+    # A capped cp39-only wheel: lifting the cap alone wouldn't install it on 3.15 either, so a wheel is still the ask.
+    "cappedcp39": {
+        "1.0": [{"filename": "cappedcp39-1.0-cp39-cp39-manylinux_2_17_x86_64.whl", "requires_python": "<3.10"}],
+    },
     "yanked": {"1.0": [{"filename": "yanked-1.0-py3-none-any.whl", "yanked": True}]},
     "halfyanked": {"2.0": [{"filename": "halfyanked-2.0-py3-none-any.whl", "yanked": True}, "halfyanked-2.0.tar.gz"]},
     # Distinct sha256 digests, as PyPI's JSON API gives them, for requirements that pin --hash (#633).
@@ -428,6 +460,38 @@ def gap_wheels(monkeypatch) -> FakeGapWheels:
     fake = FakeGapWheels()
     fake.real = pypi.fetch_gap_wheels  # type: ignore[attr-defined]  # for a test of the fetch itself
     monkeypatch.setattr(pypi, "fetch_gap_wheels", fake.fetch)
+    return fake
+
+
+class FakeUpstreamStatus:
+    """The upstream status feed --fix reads (pypi.fetch_upstream_status), served in place of the tracker's."""
+
+    def __init__(self):
+        self.doc: object = {"schema": 1, "packages": {}}  # what the fetch returns, or an exception it raises
+        self.calls = 0
+
+    def add(self, name: str, target: str, state: str, *, package: dict | None = None, **fields) -> None:
+        """One package's state for a target key ("3.14t" or "3.14t win-arm64"); `package`: its own fields."""
+        entry = self.doc["packages"].setdefault(name, {"targets": {}})  # type: ignore[index]
+        entry.update(package or {})
+        entry["targets"][target] = {"state": state, **fields}
+
+    def fetch(self, timeout=10.0):
+        self.calls += 1
+        if isinstance(self.doc, BaseException):
+            raise self.doc
+        return self.doc
+
+
+@pytest.fixture(autouse=True)
+def upstream_status(monkeypatch) -> FakeUpstreamStatus:
+    """Every test gets an empty upstream status feed, so --fix never reaches the network; .calls counts the
+    fetches."""
+    from wheelgap import pypi
+
+    fake = FakeUpstreamStatus()
+    fake.real = pypi.fetch_upstream_status  # type: ignore[attr-defined]  # for a test of the fetch itself
+    monkeypatch.setattr(pypi, "fetch_upstream_status", fake.fetch)
     return fake
 
 

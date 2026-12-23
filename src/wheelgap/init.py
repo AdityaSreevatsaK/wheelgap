@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import os
 import re
+import shlex
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -19,7 +21,7 @@ from pathlib import Path
 
 from . import __version__
 from .cli import read_python_version
-from .sources import SourceError, load_directory
+from .sources import _COMMENT_RE, SourceError, _line_include, load_directory
 from .suggest_targets import Suggestions, snippet, suggest
 from .targets import TargetError, build_targets, parse_python_pin
 
@@ -28,6 +30,13 @@ WORKFLOW = ".github/workflows/wheelgap.yml"
 PLAIN_PATH = re.compile(r"[A-Za-z0-9._/-]+", re.ASCII)
 RELEASE = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
 ACTION_USE = re.compile(r"uses:\s*['\"]?wheelgap/wheelgap@", re.IGNORECASE)
+# Published universal wheels for the plain GitHub runner. Refresh both pins and the docs example together.
+# The tools `init --no-action` pins by hash. Update both lines (and docs/ci.md, which a test keeps equal to the
+# generated workflow) to the new release's wheels when releasing wheelgap.
+PLAIN_REQUIREMENTS = (
+    "wheelgap==0.19.0 --hash=sha256:52b5849d9fd3f30658db4f9a80038b54d73378037cc974c867c64c88f99effbc",
+    "packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+)
 LIBC_FLAGS = (("glibc", "--glibc"), ("musl", "--musl"), ("macos", "--macos"))
 
 
@@ -51,6 +60,7 @@ class Plan:
     workflow: str | None = None  # the workflow file's text, None for a GitLab-only project
     gitlab: str | None = None  # the GitLab job to paste, for a project with a .gitlab-ci.yml
     notes: list[str] = field(default_factory=list)
+    includes: list[str] = field(default_factory=list)  # -r/-c files the gate follows too, relative to root
     refused: list[str] = field(default_factory=list)  # what is already there, so nothing is written
 
 
@@ -69,6 +79,9 @@ def make_parser(prog: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "-t", "--target", action="append", default=[], help="the platforms to check, instead of the ones found"
+    )
+    parser.add_argument(
+        "--no-action", action="store_true", help="use a hash-pinned wheelgap install instead of the wheelgap Action"
     )
     how = parser.add_mutually_exclusive_group()
     how.add_argument("-y", "--yes", action="store_true", help="write without asking")
@@ -89,6 +102,44 @@ def _sources(paths: list[str]) -> str:
     """Where suggestions came from, in a few words: "CI", "Dockerfile" or both."""
     kinds = ["CI" if path.startswith(".github/") or path == ".gitlab-ci.yml" else "Dockerfile" for path in paths]
     return " and ".join(dict.fromkeys(sorted(kinds)))
+
+
+def _included_paths(root: Path, files: tuple[Path, ...]) -> list[tuple[Path, str]]:
+    """Every -r/-c file a requirements file reads, with the include as it's written, following nested includes.
+    sources.Source.read_files leaves -c files out (--fix names them through the input), but the gate must watch and
+    compare them too (#1025). A file outside `root` is returned rather than followed: the caller refuses it, since the
+    gate reads each include from git as well."""
+    out: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
+
+    def walk(path: Path) -> None:
+        resolved = path.resolve()
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except OSError:  # the checker already refuses an include it can't read
+            return
+        for raw in text.splitlines():
+            line = _COMMENT_RE.split(raw, 1)[0].strip()
+            if not line.startswith("-"):
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            include = _line_include(tokens, path.name)
+            if include is None:
+                continue
+            child = Path(os.path.abspath(path.parent / include[1]))
+            out.append((child, include[1]))
+            if child.resolve().is_relative_to(root.resolve()):
+                walk(child)
+
+    for path in files:
+        walk(path)
+    return out
 
 
 def _pythons(args_python: list[str], pinned: list[str], found: Suggestions) -> tuple[list[str], str]:
@@ -164,6 +215,78 @@ jobs:
 """
 
 
+def _plain_workflow(args: str) -> str:
+    lockfile, *options = args.split()
+    quoted_lockfile = shlex.quote(lockfile)
+    diff_args = shlex.join(options)
+    diff_tail = f" {diff_args}" if diff_args else ""
+    requirements = "\n".join(f"          {line}" for line in PLAIN_REQUIREMENTS)
+    return f"""name: wheelgap
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  wheels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # the base branch's lockfile is read from git
+          persist-credentials: false
+      - name: Install wheelgap
+        shell: bash
+        run: |
+          python3 -I -m venv "$RUNNER_TEMP/wheelgap"
+          "$RUNNER_TEMP/wheelgap/bin/python" -I -m pip --isolated install --index-url https://pypi.org/simple \\
+            --require-hashes --only-binary=:all: -r /dev/stdin <<'REQUIREMENTS'
+{requirements}
+          REQUIREMENTS
+      - name: Check for new wheel gaps
+        shell: bash
+        env:
+          HEAD_SHA: ${{{{ github.event.pull_request.head.sha }}}}
+        run: |
+          lockfile={quoted_lockfile}
+          # The checkout is the pull request merged into its base branch; its first parent is that base, so the
+          # comparison is exactly what merging changes (as the Action's compare-to: base does).
+          parents=($(git cat-file commit HEAD | awk '/^$/ {{ exit }} /^parent / {{ print $2 }}'))
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "${{#parents[@]}}" != 2 \\
+                || "${{parents[1]}}" != "$HEAD_SHA" ]]; then
+            echo "::error::Expected actions/checkout's merge commit of the pull request"
+            echo 'Wheelgap could not find the base commit. See the check log.' >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          old="${{parents[0]}}:./$lockfile"
+          test ! -e "$old" && test ! -L "$old" \\
+            || {{ echo "::error::A file in the checkout shadows the base lockfile"; exit 2; }}
+          report=$(mktemp "$RUNNER_TEMP/wheelgap.XXXXXX")
+          trap 'rm -f "$report"' EXIT
+          result=0
+          "$RUNNER_TEMP/wheelgap/bin/python" -I -m wheelgap.diff "$old" "./$lockfile"{diff_tail} --json \\
+            > "$report" || result=$?
+          if [[ "$result" == 0 || "$result" == 1 ]]; then
+            "$RUNNER_TEMP/wheelgap/bin/python" -I - "$report" <<'PYTHON' || result=2
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as f:
+              report = json.load(f)
+          if "running_python" in report:
+              sys.exit("Specify a project Python in pyproject.toml, .python-version, or with -p.")
+          print(json.dumps(report, indent=2))
+          PYTHON
+          fi
+          case "$result" in
+            0) echo 'No new or worse wheel gaps.' >> "$GITHUB_STEP_SUMMARY" ;;
+            1) echo '::error file={lockfile}::Wheelgap found new or worse gaps; see the check log.'
+               echo 'New or worse wheel gaps. See the check log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo '::error::Wheelgap could not compare the lockfiles; see the check log.'
+               echo 'Wheelgap could not compare the lockfiles. See the check log.' >> "$GITHUB_STEP_SUMMARY" ;;
+          esac
+          exit "$result"
+"""
+
+
 def _gitlab(args: str, version: str, changes: list[str]) -> str:
     # docs/ci.md's GitLab CI job.
     listed = "".join(f"        - {path}\n" for path in changes)
@@ -180,7 +303,9 @@ def _gitlab(args: str, version: str, changes: list[str]) -> str:
 """
 
 
-def plan(root: Path, args_python: list[str], args_target: list[str], version: str = __version__) -> Plan:
+def plan(
+    root: Path, args_python: list[str], args_target: list[str], version: str = __version__, *, no_action: bool = False
+) -> Plan:
     if not root.is_dir():
         raise InitError(f"{root}: not a folder")
     if not (root / ".git").exists():
@@ -199,11 +324,21 @@ def plan(root: Path, args_python: list[str], args_target: list[str], version: st
     read = source.found.path.relative_to(root).as_posix()
     if not PLAIN_PATH.fullmatch(read):
         raise InitError(f"{read}: the Action can't take a path with spaces or other special characters")
-    if len(source.read_files) > 1 or source.constraint_paths:
-        raise InitError(
-            f"{read} includes other files with -r or -c, and the pull request gate (compare-to) reads only the "
-            "file itself from git; see docs/ci.md for a plain check instead"
-        )
+    # The gate follows -r/-c includes on both sides of compare-to (the old side from git, #1025). Keep the same
+    # set of files the checker read in the plan, and refuse one that isn't a path inside this project.
+    includes: list[str] = []
+    followed = [*_included_paths(root, source.read_files), *((path, path.name) for path in source.constraint_paths)]
+    for path, written in followed:
+        if path.resolve() == source.found.path.resolve():
+            continue
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            raise InitError(f"{read} includes {written}, outside the project: the gate reads it from git too") from None
+        if not path.resolve().is_relative_to(root.resolve()) or not PLAIN_PATH.fullmatch(rel):
+            raise InitError(f"{rel}: the gate can't take an include outside the project, or with special characters")
+        if rel not in includes:
+            includes.append(rel)
     folder = source.found.path.parent
     pinned = read_python_version(folder)
     found = suggest(root)
@@ -211,6 +346,8 @@ def plan(root: Path, args_python: list[str], args_target: list[str], version: st
         f"couldn't read {u.path}{f':{u.line}' if u.line else ''} ({u.reason}), so nothing was taken from it"
         for u in found.unreadable
     ]
+    if includes:
+        notes.append(f"{read} includes {', '.join(includes)}; the gate follows them on both sides of compare-to")
 
     suggested = found.config()
     if args_target:
@@ -267,7 +404,9 @@ def plan(root: Path, args_python: list[str], args_target: list[str], version: st
 
     workflows = root / ".github" / "workflows"
     gitlab_only = (root / ".gitlab-ci.yml").is_file() and not (root / ".github").is_dir()
-    workflow = None if gitlab_only else _workflow(args, version)
+    if no_action and gitlab_only:
+        raise InitError("--no-action selects a GitHub Actions workflow, but this is a GitLab-only project")
+    workflow = None if gitlab_only else _plain_workflow(args) if no_action else _workflow(args, version)
     if workflow is not None:
         for path in sorted(workflows.glob("*.y*ml")) if workflows.is_dir() else []:
             name = path.relative_to(root).as_posix()
@@ -282,7 +421,7 @@ def plan(root: Path, args_python: list[str], args_target: list[str], version: st
                 refused.append(f"{name} already runs the wheelgap Action")
     gitlab = None
     if (root / ".gitlab-ci.yml").is_file():
-        changes = [read] + ([pyproject.relative_to(root).as_posix()] if pyproject.is_file() else [])
+        changes = [read, *includes] + ([pyproject.relative_to(root).as_posix()] if pyproject.is_file() else [])
         if pinned and not python_in_config:  # the job's Python comes from .python-version: run when it changes
             changes.append((folder / ".python-version").relative_to(root).as_posix())
         gitlab = _gitlab(args, version, changes)
@@ -302,6 +441,7 @@ def plan(root: Path, args_python: list[str], args_target: list[str], version: st
         workflow=workflow,
         gitlab=gitlab,
         notes=notes,
+        includes=includes,
         refused=refused,
     )
 
@@ -350,7 +490,7 @@ def write(p: Plan) -> None:
 def main(argv: list[str], prog: str = "wheelgap init") -> int:
     args = make_parser(prog).parse_args(argv)
     try:
-        p = plan(Path(args.dir), args.python, args.target)
+        p = plan(Path(args.dir), args.python, args.target, no_action=args.no_action)
     except InitError as e:
         print(f"wheelgap: error: {e}", file=sys.stderr)
         return 2

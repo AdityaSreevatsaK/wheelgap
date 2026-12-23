@@ -296,9 +296,29 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   one can compile C through cffi as well (cryptography does). A distro's
   Rust can be older than a crate needs, so a Rust build also names [rustup](https://rustup.rs). It's "at least": these
   are build tools only (plus scipy's BLAS/LAPACK library), and any other library the build links to (libxml2 and
-  libxslt for lxml, OpenSSL, libffi) isn't in `[build-system]` and isn't named. Nor is the distro's own build of the package (`apk add py3-numpy`) suggested,
-  since it installs for the distro's Python only. `--json --fix` gives the same as `build_packages` in the cell's
-  [`fix`](#fix).
+  libxslt for lxml, OpenSSL, libffi) isn't in `[build-system]` and isn't named.
+- The distro's own build of the package is named too where there is one to offer: Debian 12 and 13 and Ubuntu 22.04
+  and 24.04 ship `lxml`, `numpy` and `scipy` prebuilt, and installing that is quicker than building it. It's offered
+  only when someone named that release — `--distro` (flag or `[tool.wheelgap]`), the `--glibc` flag, or a Dockerfile
+  whose base is `debian:`/`ubuntu:` itself, as long as the glibc checked is that release's (it is for `debian:12`,
+  the default; pass `--distro` for the others) — on a linux-x86_64 or linux-aarch64 target. A glibc in
+  `[tool.wheelgap]` isn't a name, since `wheelgap init` writes one for a `python:` image too. That release's own
+  `python3` must be the
+  Python checked (apt installs into `/usr/bin/python3`'s site-packages, so a `python:3.13-slim` image or a venv gains
+  nothing from Debian 12's `python3-numpy`), as must the version the release ships accept the project's requirement:
+  Debian 12's numpy 1.24.2 for a lock on 1.24.2, or for `numpy>=1.20`, but not for a lock on 2.3.4. A plain check at
+  the default glibc names nothing, even though 2.36 is Debian 12's floor. The line says which release, interpreter
+  and version it means:
+
+  ```text
+    to build it from source on linux-x86_64, it needs at least a C/C++ compiler: apt-get update && apt-get install -y build-essential on Debian or Ubuntu (and python3-dev with the distro's own Python); these are build tools only: libraries the package links against (e.g. libxml2 and libxslt for lxml) aren't named. Debian 12 also packages 1.24.2, which the requirement accepts, for its own python3 (/usr/bin/python3; a venv or uv environment won't see it): apt-get update && apt-get install -y python3-numpy
+  ```
+
+  Alpine isn't covered: `--distro alpine` names musl 1.2, which is Alpine 3.13 and every release since, so its
+  `python3` can't be told. Nor are RHEL and Amazon Linux: glibc 2.34 is both RHEL 9 and Amazon Linux 2023, which ship
+  different versions. A glibc floor two releases share (2.31 is Debian 11 and Ubuntu 20.04, whose Pythons differ) says
+  nothing either. `--json --fix` gives the same as `build_packages` in the cell's [`fix`](#fix), with the package,
+  version, command, `release` (e.g. `debian-12`) and `python` (`/usr/bin/python3`) under `prebuilt` when there is one.
 - With `--json --explain --build-info`, each package gets `build_requires`: the same requirements, normalized
   (`["maturin<2.0,>=1.9"]`), or `null` when there's no source build or no answer. It also gets `build_needs`, keyed
   by target label like `rejected`, for each target that builds it from source: the needs the `build needs` line
@@ -499,7 +519,10 @@ constraints of requirements.txt relaxed`). A package whose targets need differen
 each target's release. In Markdown, the what-to-run line and the note that wheelgap doesn't resolve are paragraphs of
 their own. A gap with neither goes under `No fix yet:`, one line per package with the reason per target (for a release
 that drops a wheel elsewhere, what the nearest newer one has none for) and, where no newer release has a wheel,
-`ask for a wheel: URL` when wheelgap knows the package's issue tracker; a uv.lock's gap that uv may fix by locking a
+`ask for a wheel: URL` when wheelgap knows the package's issue tracker (for a release whose Requires-Python alone
+leaves the target's Python out, `ask the maintainers to support it: URL` instead), and under it an `upstream:` line when the
+[coverage tracker](https://wheelgap.github.io/tracker/)'s feed says where the wheel stands (see
+[Where a missing wheel stands upstream](#upstream-status)); a uv.lock's gap that uv may fix by locking a
 release per Python goes under `Maybe, with uv:` instead, with `uv lock --upgrade-package NAME` to try (`uv lock
 --script SCRIPT --upgrade-package NAME` for a script's lock), unless your own requirement leaves that release out
 (`(pyproject.toml's numpy<2.5 leaves out 2.5.2)` on the `No fix yet:` line); on a
@@ -559,6 +582,32 @@ nowheels 0.9 on win-arm64: ● source
     pip install --extra-index-url https://wheelgap.github.io/wheels/simple/ nowheels==0.9
 ```
 
+<a id="upstream-status"></a>
+**Where a missing wheel stands upstream.** For a gap that no newer release and no gap wheel fixes, `--fix` adds one
+line under the package when the tracker's feed has it (the package, link and dates here are made up):
+
+```text
+No fix yet:
+  examplepkg 2.14.2: no newer release has a wheel for linux-x86_64
+    upstream: a change that adds this wheel was merged on 2 Dec 2026 but isn't released yet: https://github.com/example/examplepkg/pull/12; examplepkg usually releases every ~60 days (last on 3 Oct 2026)
+```
+
+The states are `none` (no issue or pull request asks for the wheel yet, with where to ask when the feed knows),
+`requested` (an open issue asks), `pr-open` (an open pull request adds it, with its last activity),
+`merged-unreleased` (merged, not released; with the package's usual days between releases when it has enough releases
+to say) and `released`, which adds no line: the next check finds the wheel itself. A state is looked up for the exact
+target first (`3.14 win-arm64`) and then for its Python (`3.14`). `--json --fix` has the same in the cell's
+`upstream`: `state`, `text` (the line above without its `upstream:` label, `null` where the text adds none), `url`,
+`date` (the merge, or a pull request's last activity), `where_to_ask`, `last_release` and
+`median_release_days`, each `null` where the feed doesn't say; the key is absent when the feed says nothing about the
+cell, and present with `"state": "released"` where the text adds no line.
+
+The feed is one request that names no package, made only when such a gap belongs to a package wheelgap can tell is
+PyPI's ([the origin rule](how-it-works.md#pypi-origin)), never with `--offline`, `--index-url` or a mirror, and kept in
+the [cache](how-it-works.md#cache) for 6 hours. It never changes a status, the summary or the exit code. A feed that
+can't be fetched, has a schema or a state wheelgap doesn't know, or doesn't have the package or target adds nothing,
+with no note: wheelgap doesn't guess where a wheel stands.
+
 The gap wheel list is read once and kept in the [cache](how-it-works.md#cache) for an hour (only a list with at least
 one usable entry), with or without `--explain`; `--no-cache` neither reads nor saves it. A cached list that fills none
 of the run's gaps is read again before wheelgap says no wheel fits.
@@ -580,7 +629,12 @@ values have `kind` and that kind's keys:
   as `850 days`, `span` is the duration and `cutoff` is `null`, since the time it gives moves every run), `how` (what to run or change:
   for a `uv.lock` whose project or script pins or caps the package below the release, the edit comes first, as in "In
   packages/svc/pyproject.toml, change asyncpg[sa] == 0.29.0 to asyncpg[sa]>=0.30.0; then, in the project folder, run
-  uv lock, then uv sync", and where wheelgap can't tell which file writes the requirement, it says what to relax),
+  uv lock, then uv sync"; when the release's `Requires-Python` leaves out the lowest Python the lock covers, the edit
+  lifts the cap instead of raising the lower bound, so that Python keeps an older release ("change pandas>=2.1.1,<3
+  to pandas>=2.1.1,<4; then ... run uv lock --upgrade-package pandas", which uv's default fork strategy locks per
+  Python; when uv doesn't resolve as it does by default (a `resolution` other than `highest`, a `fork-strategy` other
+  than `requires-python`, or `prerelease = "allow"`), no edit is named, and it says to split the requirement with a
+  `python_version` marker), and where wheelgap can't tell which file writes the requirement, it says what to relax),
   `how_parts` (`how` in pieces, `{"text": ..., "code": true|false}`, whose texts joined give `how`: `code` is true for
   each file, requirement and command, so a report can show each one on its own), `constraint` (`null`, or `file`,
   `requirements`, `allows` and `via`: your own requirement, or `-c` constraint, and whether the release fits it),
@@ -592,7 +646,14 @@ values have `kind` and that kind's keys:
   `gap_wheel` (the fallback:
   `null`, or `wheel`, `url`, `sha256` and `unofficial: true`);
 - `"gap_wheel"`: `wheel`, `url`, `sha256` and `unofficial: true`;
-- `"none"`: `reason` (`no_newer_release`, `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
+- `"none"`: only when the tracker's feed says where the wheel stands, `upstream` (see
+  [Where a missing wheel stands upstream](#upstream-status)); and `reason` (`no_newer_release`, `sdist_only` (from 0.20.0 on: no newer release has the wheel and the release publishes no
+  wheel for any Python or platform, only its sdist; the text's line says so instead of naming the targets. Not when
+  another target of the package has a fix, nor under [`--from-log`](cli.md#from-log), whose own note says it: there
+  the reason stays `no_newer_release`), `python_excluded` (every file of the release, wheels and sdist, is ruled
+  out only by its Requires-Python, which `requires_python` names as written: the maintainers don't need to build a
+  wheel, they need to widen it, and the text's line asks them to instead of asking for a wheel; the table's
+  `missing` cell names it too), `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
   `--deps` or for a `uv.lock`, `held_back`: another package in the resolved tree or the lock requires a range that rules out the newer release
   with the wheel; for a `uv.lock`, only when that package can't be upgraded with it, or the release of the gap
   package uv would land on with it has no wheel there, as [`--fix`](cli.md#fix) describes; otherwise the fix is an
@@ -659,9 +720,17 @@ check, each with its `file` and `why` (`[]` in the usual case), and `other_requi
 `compiled`, whether it looks like `pip-compile`, `uv pip compile` or `uv export` output that pins everything (a hint
 for which to check next, never used to choose; those come first), and `[]` otherwise. The key is absent when no input was a directory. See
 [Which file is read](inputs.md#which-file-is-read).
+`from_log` (with [`--from-log`](cli.md#from-log) only) says whether the log was a failed install or a slow one:
+`{"kind": "failed"}` when the packages checked failed to build, or `{"kind": "built"}` when there was no failed
+build and they were built from source on the way. The key is absent without `--from-log`. `--markdown` says the same
+in one line under the heading: "The install log has failed builds" or "The install log built these from source".
 `from_log_notes` (with [`--from-log`](cli.md#from-log) only, `[]` in the usual case) lists each
 failed package checked at its latest release because the log doesn't name its version, one object each: `name`,
-`version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. When `-p` or `-t` wasn't
+`version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. In a slow install's log
+(no failure, packages built from source), each built release that publishes no wheel for any Python or platform gets
+one too, with `kind` `sdist-only`. For builds with paired BuildKit or GitHub Actions timestamps,
+a `build-duration` note gives elapsed time in numeric `build_seconds`, slowest first. These builds can run in parallel;
+their times are not shares of the overall install duration. When `-p` or `-t` wasn't
 given, it starts with one `{"kind": "assumed-target", "message": ...}` object (no `name` or `version`) whose `message`
 is the stderr note saying which Python and platform were checked and where each came from (the log, or this machine).
 `--markdown` adds each message as a `> **Note:**` line.

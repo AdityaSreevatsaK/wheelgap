@@ -171,8 +171,11 @@ the lock.
 
 **Python versions outside `requires-python`:** uv only keeps the wheels that can serve the lock's `requires-python`.
 If it leaves out a Python you check (say `==3.13.*`, checked with `-p 3.14t`), wheelgap also looks the lock's PyPI
-packages up on the index, keeps the locked files if a lookup fails, and prints a note. `--offline` skips that
-lookup, with a note that those Pythons may show false gaps.
+packages up on the index, keeps the locked files if a lookup fails, and prints a note. uv also simplifies away
+dependency markers that can't change inside `requires-python`: for such a Python, wheelgap reads each parent's own
+`Requires-Dist` from PyPI and leaves out a package no parent would install there, naming it in a note. A parent it
+can't read keeps its child in the check. `--offline` skips both lookups, with a note that those Pythons may show false
+gaps.
 
 **Dependency selection:** with no selection flags, every project extra and dependency group counts. To match what a
 deployment installs:
@@ -284,6 +287,20 @@ another index (a `legacy` source) keeps its locked files and isn't looked up on 
 (old locks that record only hashes, or `files = []`, which Poetry writes when the source gave it no hashes) is looked
 up on the index, since Poetry then installs the best file the index has; such a package from another index is skipped
 as `private index`.
+
+**Build settings:** `installer.only-binary` and `installer.no-binary` in the `poetry.toml` beside the lock (where
+`poetry config --local` writes) are applied to the packages from an index, as Poetry 2.2.0 and later read them: a
+package `only-binary` covers (`:all:`, or its name) is `missing` where it has no wheel, and one `no-binary` covers
+never takes a wheel, but a name in one list wins over the other's `:all:`. A string value is read as Poetry reads it
+(comma-separated names, `true` for `:all:`); in a list, Poetry matches only names written in canonical form, as
+`poetry config` writes them, and so does wheelgap. Odd values are read as Poetry 2.5.3 reads them too: a list item
+that isn't a string (`[1]`) names no package, and a table is read by its keys. A `poetry.toml` that can't be read, or a
+value Poetry would fail on (`true`, a number, a list or table inside a list), is an error.
+`POETRY_INSTALLER_ONLY_BINARY`, `POETRY_INSTALLER_NO_BINARY` and Poetry's global config aren't read, and a
+note on stderr says so whenever the file sets either key; it also says that Poetry 1.x ignores `only-binary` when the
+file sets it, and when an answer depends on Poetry 2.2.0, since 2.0 and 2.1 refuse both files of a package named in one
+list while the other is `:all:`. [`wheelgap diff`](diff.md#git-refs) reads the `poetry.toml` beside a `REF:poetry.lock`
+at that ref, so both sides are checked with their own settings.
 
 **Lock versions before 2.1** (all of Poetry 1.x) record markers only on dependency edges, so wheelgap walks the
 dependency graph from the packages nothing depends on and from the dependencies declared in the `pyproject.toml`
@@ -782,17 +799,37 @@ folder: the lockfiles, `pyproject.toml`, the requirements files `wheelgap DIR` r
 `requirements/`), and `uv.toml`, `pdm.toml`, `.python-version`, `setup.py` and `setup.cfg` beside them. It then
 checks that folder exactly as `wheelgap DIR` checks a checkout, and removes it. The
 [repo checker](https://wheelgap.github.io/tracker/check/) picks a repository's file by `wheelgap DIR`'s rules too.
-The Pythons and platforms come from `-p` and `-t`, else from the repository's `[tool.wheelgap]` and `.python-version`,
-as for a checkout; its CI files aren't read, so pass `-t` for the platforms it ships to. A note on stderr names the
-commit and the files, and `--json` has them under `github`:
+The Pythons and platforms come from `-p` and `-t`, else from the repository's `[tool.wheelgap]`, else from its own
+`.python-version` and `[tool.uv] required-environments`, else from the Pythons and targets its GitHub Actions workflows
+name (`.github/workflows/*.yml` and `*.yaml`, read as `--suggest-targets` reads them), else from the defaults. Reading
+the workflows is what the [repo checker](https://wheelgap.github.io/tracker/check/) does, so both answer for the same
+repo the same way. A note on stderr names the workflow files the values came from; when a job or a line in them can't
+be read for sure (a `runs-on: ${{ matrix.os }}` expression, a `pypy-3.11` matrix entry), a note says which one, so the
+values it would add aren't silently missing, and the note says the set is the CI's as far as it could be read. A
+workflow file that didn't download, or one past the 20-file cap, is a note too, and the values read from the others
+are said to be the CI's as far as it could be read; when none could be read at all, the check goes on with the flags and
+the defaults. `--json` records where each axis came from under `targets_from`, in the shape the MCP `check_project`
+tool uses:
+
+```json
+"targets_from": {
+  "python": {"source": "CI", "values": ["3.14", "3.14t", "3.15"], "findings": [{"python": "3.15", "file": ".github/workflows/tests.yml", "line": 20, "from": "python-version: 3.15 (matrix.python, line 31)"}]},
+  "targets": {"source": "pyproject.toml [tool.uv] required-environments", "values": ["win-arm64"]}
+}
+```
+
+The commit the files were read at is named too, and `--json` has it under `github`:
 
 ```json
 "github": {"repo": "OWNER/NAME", "ref": "main", "commit": "2812c0c25701604a52158dd5e278ad3b21bbf1dd", "files": ["pyproject.toml", "uv.lock"]}
 ```
 
 - It sends no token, so only public repositories can be read. That's 3 or 4 requests to GitHub's API per check
-  (the repository, the commit, the root's file list, and `requirements/` when there is one), against GitHub's limit of
-  60 an hour for requests without a token; the files come from `raw.githubusercontent.com`.
+  (the repository, the commit, the root's file list, and `requirements/` when there is one), plus two more file lists
+  and one request per file in `.github/workflows/` (at most 20 files) when the repository has workflows; the files
+  come from `raw.githubusercontent.com`. All of it is against GitHub's limit of 60 requests an hour without a token.
+- A workflow file that can't be read is a note, not an error: the check goes on with what `-p`, `-t` and
+  `[tool.wheelgap]` say, and a repository whose CI names no Python or platform is checked the same way.
 - The files are data: nothing in them runs. What the root alone can't answer for sure exits 2 with a message, never a
   pass: no input at the root (one only a subfolder has), a file with nothing to check, a requirements file that
   includes a file that wasn't downloaded (from another folder) or one outside the repository, a symlink, and a
